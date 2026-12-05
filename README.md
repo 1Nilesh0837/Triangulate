@@ -7,7 +7,7 @@ Triangulate manufactures Harbor 0.25.x feature-development tasks from a pinned o
 
 ## One-Command Setup & Run
 
-### Option 1: Dockerized (Recommended for Judges)
+### Option 1: Dockerized 
 ```bash
 docker build -t triangulate:latest .
 docker run --rm -e TRIANGULATE_LLM_PROVIDER=anthropic -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY \
