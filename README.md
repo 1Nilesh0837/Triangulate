@@ -20,7 +20,7 @@
 
 ## Why Triangulate Exists
 
-AI coding benchmarks routinely fail in four ways that inflate scores or unfairly punish capable agents:
+AI coding benchmarks routinely fail in five ways that inflate scores or unfairly punish capable agents:
 
 | Benchmark Failure Mode | What Breaks in Practice | How Triangulate Eliminates It | Certificate Field |
 |---|---|---|---|
