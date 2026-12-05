@@ -61,7 +61,7 @@ def test_ledger_persists_runs_builds_candidates_gates_and_certificates(tmp_path:
             title="Duration parameter type",
             rationale="Extend click.ParamType with duration parsing.",
             extension_points=["click.types.ParamType"],
-            behaviour_axis=BehaviourAxis.PARAMETER_TYPE,
+            behaviour_axis=BehaviourAxis.NEW_PARAM_TYPE,
             source_symbols=["ParamType.convert"],
         )
         ledger.upsert_candidate(run_id, cand, status="kept")

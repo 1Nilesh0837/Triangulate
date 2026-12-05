@@ -15,15 +15,23 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+_AXIS_ALIASES: dict[str, str] = {
+    "parameter_type": "new_param_type",
+    "precedence_config_defaults": "precedence_defaults",
+    "shell_completion": "completion",
+    "group_aliases": "group_alias",
+}
+
+
 class BehaviourAxis(StrEnum):
     """Feature axes that Scout candidates and diversity selection cover."""
 
-    PARAMETER_TYPE = "parameter_type"
+    NEW_PARAM_TYPE = "new_param_type"
     CROSS_OPTION_RULE = "cross_option_rule"
-    PRECEDENCE_CONFIG_DEFAULTS = "precedence_config_defaults"
+    PRECEDENCE_DEFAULTS = "precedence_defaults"
     HELP_UX = "help_ux"
-    SHELL_COMPLETION = "shell_completion"
-    GROUP_ALIASES = "group_aliases"
+    COMPLETION = "completion"
+    GROUP_ALIAS = "group_alias"
 
 
 class GateStatus(StrEnum):
@@ -46,6 +54,14 @@ class Candidate(BaseModel):
     extension_points: list[str] = Field(..., min_length=1)
     behaviour_axis: BehaviourAxis
     source_symbols: list[str] = Field(default_factory=list)
+
+    @field_validator("behaviour_axis", mode="before")
+    @classmethod
+    def _normalize_axis(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            key = value.strip().lower()
+            return _AXIS_ALIASES.get(key, key)
+        return value
 
 
 class Clause(BaseModel):
@@ -130,6 +146,102 @@ class SuiteBuildRecord(BaseModel):
                 f"SuiteBuildRecord for {self.repo_name}@{self.base_commit[:8]} "
                 f"is not green (failed={self.failed}, errors={self.errors})."
             )
+
+
+class SolutionRunOutcome(BaseModel):
+    """Test execution outcome for one solution (oracle or implementer_i)."""
+
+    role: str = Field(..., min_length=1)
+    patch_applied: bool
+    fail_to_pass_passed: int = Field(..., ge=0)
+    fail_to_pass_total: int = Field(..., ge=0)
+    pass_to_pass_passed: bool
+    passed_all: bool
+    failing_tests: list[str] = Field(default_factory=list)
+    stdout_excerpt: str = ""
+
+
+class AgreementMatrix(BaseModel):
+    """Blind triangulation outcome matrix across oracle and N implementers."""
+
+    candidate_id: str = Field(..., min_length=1)
+    round_num: int = Field(default=1, ge=1)
+    solutions: list[SolutionRunOutcome] = Field(..., min_length=1)
+    full_agreement: bool
+    implementers_agree: str
+    classification: Literal[
+        "agreed", "spec_ambiguous", "test_over_strict", "solution_wrong"
+    ]
+    classification_reason: str = ""
+
+
+class MutationReport(BaseModel):
+    """AST mutation testing summary on the oracle diff."""
+
+    candidate_id: str = Field(..., min_length=1)
+    total_mutants: int = Field(..., ge=0)
+    killed: int = Field(..., ge=0)
+    survived: int = Field(..., ge=0)
+    timed_out: int = Field(default=0, ge=0)
+    killed_pct: float = Field(..., ge=0.0, le=100.0)
+    passed_threshold: bool
+    surviving_descriptions: list[str] = Field(default_factory=list)
+
+
+class TwinsReport(BaseModel):
+    """Seeded Hypothesis property-based twin tests report."""
+
+    candidate_id: str = Field(..., min_length=1)
+    seed: int
+    n_twin_tests: int = Field(..., ge=0)
+    oracle_passed: bool
+    nop_failed: bool
+    passed: bool
+    reason: str = ""
+
+
+class CheaterReport(BaseModel):
+    """Cheater-probe verification report."""
+
+    candidate_id: str = Field(..., min_length=1)
+    cheater_patch_applied: bool
+    passed_visible_tests: bool
+    failed_hidden_or_twins: bool
+    gate_passed: bool
+    reason: str = ""
+
+
+class HarborGateResult(BaseModel):
+    """Harbor 0.25.x nop/oracle execution result."""
+
+    task_id: str = Field(..., min_length=1)
+    nop_reward: float
+    oracle_reward: float
+    passed: bool
+    nop_job_dir: str | None = None
+    oracle_job_dir: str | None = None
+    reason: str = ""
+
+
+class FlakeReport(BaseModel):
+    """Harbor K-rerun flake detection report."""
+
+    task_id: str = Field(..., min_length=1)
+    k_reruns: int = Field(..., ge=1)
+    rewards: list[float] = Field(default_factory=list)
+    flakes_observed: int = Field(..., ge=0)
+    passed: bool
+
+
+class BehaviourFingerprint(BaseModel):
+    """Diversity fingerprint for substantive survivor selection."""
+
+    candidate_id: str = Field(..., min_length=1)
+    behaviour_axis: BehaviourAxis
+    clauses_touched: list[str] = Field(default_factory=list)
+    files_changed: list[str] = Field(default_factory=list)
+    symbols_changed: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
 
 
 class FailureCase(BaseModel):

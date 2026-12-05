@@ -1,15 +1,279 @@
-"""Phase 4: Diversified blind Implementers and Oracle solution builder."""
+"""Phase 4: Blind diversified Implementers and hidden Oracle solution generator."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+from typing import Any
 
+from pydantic import BaseModel, Field
+
+from triangulate.agents.sandbox import RoleSandbox, SandboxEscapeError
+from triangulate.config import TriangulateConfig
+from triangulate.llm.cache import LLMMessage
 from triangulate.llm.client import LLMClient
+from triangulate.llm.json_utils import parse_llm_json
+from triangulate.logging_utils import get_logger
+from triangulate.repo.runner import CommandError, RunnerFn, run_command
 from triangulate.schemas import Spec
+
+logger = get_logger(__name__)
+
+
+class ImplementationError(RuntimeError):
+    """Raised when an implementer or oracle solution fails to produce a valid patch."""
+
+
+class SolutionPatch(BaseModel):
+    """Unified git diff and metadata generated inside an isolated role sandbox."""
+
+    role: str = Field(..., min_length=1)
+    model: str = Field(..., min_length=1)
+    temperature: float
+    prompt_style: str
+    patch_diff: str
+    files_changed: list[str] = Field(default_factory=list)
+    applied_cleanly: bool = True
+
+
+_STYLE_GUIDANCE: dict[str, str] = {
+    "canonical_reference": "Write clean, idiomatic, canonical code matching existing repository conventions.",
+    "minimalist_idiomatic": "Favor the smallest clean, idiomatic change with zero unnecessary abstractions.",
+    "defensive_explicit": "Favor explicit input validation, clear error messages, and well-guarded edge cases.",
+    "extensible_protocol": "Favor clean helper methods and composable abstractions consistent with existing base classes.",
+}
+
+
+def _repo_context_for_implementer(sandbox: RoleSandbox, max_files: int = 10) -> str:
+    py_files = [
+        rel
+        for rel in sandbox.list_files()
+        if rel.startswith("repo/src/") and rel.endswith(".py")
+    ][:max_files]
+    chunks: list[str] = []
+    for rel in py_files:
+        chunks.append(f"### {rel.removeprefix('repo/')}\n```python\n{sandbox.read_text(rel)[:2400]}\n```")
+    return "\n\n".join(chunks)
+
+
+def _init_sandbox_git_baseline(repo_dir: Path, runner: RunnerFn) -> None:
+    if not (repo_dir / ".git").is_dir():
+        runner(["git", "init", "-b", "base"], cwd=repo_dir, timeout_sec=30.0, check=True)
+        runner(
+            ["git", "-c", "user.name=Triangulate", "-c", "user.email=triangulate@local", "add", "-A"],
+            cwd=repo_dir,
+            timeout_sec=30.0,
+            check=True,
+        )
+        runner(
+            [
+                "git",
+                "-c",
+                "user.name=Triangulate",
+                "-c",
+                "user.email=triangulate@local",
+                "commit",
+                "-m",
+                "base",
+                "--no-gpg-sign",
+            ],
+            cwd=repo_dir,
+            timeout_sec=30.0,
+            check=True,
+        )
+    else:
+        runner(["git", "reset", "--hard", "HEAD"], cwd=repo_dir, timeout_sec=30.0, check=True)
+        runner(["git", "clean", "-fdx"], cwd=repo_dir, timeout_sec=30.0, check=True)
+
+
+def _apply_payload_in_sandbox(
+    sandbox: RoleSandbox,
+    payload: Any,
+    *,
+    runner: RunnerFn,
+) -> tuple[str, list[str]]:
+    if not isinstance(payload, dict):
+        raise ImplementationError("Implementer output JSON must be an object.")
+
+    _init_sandbox_git_baseline(sandbox.repo_dir, runner)
+
+    edits = payload.get("edits")
+    patch_text = payload.get("patch")
+
+    if isinstance(edits, list) and edits:
+        changed: list[str] = []
+        for entry in edits:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                raise ImplementationError("Each edit entry must have string 'path' and 'content'.")
+            rel_repo_path = entry["path"].lstrip("/")
+            if rel_repo_path.startswith("repo/"):
+                rel_repo_path = rel_repo_path.removeprefix("repo/")
+            target = sandbox.resolve_path(Path("repo") / rel_repo_path)
+            if not target.is_relative_to(sandbox.repo_dir):
+                raise SandboxEscapeError(
+                    f"Edit path escapes sandbox repo_dir: {entry['path']!r}"
+                )
+            if "content" in entry and isinstance(entry["content"], str):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(entry["content"], encoding="utf-8", newline="\n")
+            elif isinstance(entry.get("find"), str) and isinstance(entry.get("replace"), str):
+                existing = target.read_text(encoding="utf-8")
+                if entry["find"] not in existing:
+                    raise ImplementationError(
+                        f"Find target not found in {rel_repo_path!r}."
+                    )
+                target.write_text(
+                    existing.replace(entry["find"], entry["replace"], 1),
+                    encoding="utf-8",
+                    newline="\n",
+                )
+            else:
+                raise ImplementationError(
+                    f"Edit entry for {rel_repo_path!r} must include 'content' or 'find'/'replace'."
+                )
+            changed.append(rel_repo_path)
+    elif isinstance(patch_text, str) and patch_text.strip():
+        patch_file = sandbox.write_text("candidate.patch", patch_text)
+        try:
+            runner(
+                ["git", "apply", "--whitespace=nowarn", str(patch_file)],
+                cwd=sandbox.repo_dir,
+                timeout_sec=30.0,
+                check=True,
+            )
+        except CommandError as exc:
+            raise ImplementationError(f"git apply failed for {sandbox.role}: {exc}") from exc
+        changed = []
+    else:
+        raise ImplementationError("Implementer JSON must provide non-empty 'edits' or 'patch'.")
+
+    runner(["git", "add", "-A"], cwd=sandbox.repo_dir, timeout_sec=30.0, check=True)
+    diff_res = runner(
+        ["git", "diff", "--cached"],
+        cwd=sandbox.repo_dir,
+        timeout_sec=30.0,
+        check=True,
+    )
+    diff_text = diff_res.stdout
+    if not diff_text.strip():
+        raise ImplementationError(f"Role {sandbox.role} produced an empty diff.")
+
+    names_res = runner(
+        ["git", "diff", "--cached", "--name-only"],
+        cwd=sandbox.repo_dir,
+        timeout_sec=30.0,
+        check=True,
+    )
+    files_changed = [line.strip() for line in names_res.stdout.splitlines() if line.strip()]
+    sandbox.write_text("solution.patch", diff_text)
+    return diff_text, files_changed or changed
 
 
 def generate_implementation(
-    llm: LLMClient, role: str, spec: Spec, workspace: Path
-) -> str:
-    """Produce a git patch implementing spec from an isolated workspace."""
-    raise NotImplementedError("Phase 4 (generate_implementation) is not implemented yet.")
+    llm: LLMClient,
+    role: str,
+    spec: Spec,
+    sandbox: RoleSandbox,
+    *,
+    feedback: str | None = None,
+    runner: RunnerFn = run_command,
+) -> SolutionPatch:
+    """Generate and apply a solution patch inside an isolated role sandbox."""
+    if sandbox.role != role:
+        raise ValueError(f"Sandbox role mismatch: expected {role!r}, got {sandbox.role!r}.")
+
+    role_cfg = llm.config.llm.roles.resolve_role(role)
+    style_hint = _STYLE_GUIDANCE.get(role_cfg.prompt_style, "Write clean, idiomatic Python.")
+    instruction_text = sandbox.read_text("instruction.md")
+    repo_ctx = _repo_context_for_implementer(sandbox)
+
+    system_msg = LLMMessage(
+        role="system",
+        content=(
+            f"You are {role} implementing a feature solely from instruction.md and the "
+            f"base repository. Style directive ({role_cfg.prompt_style}): {style_hint}\n"
+            "You CANNOT see any test files or other solutions.\n"
+            "Return JSON ONLY in one of two forms:\n"
+            '1) {"edits": [{"path": "src/click/...", "find": "...", "replace": "..."}]}\n'
+            '   or {"edits": [{"path": "src/click/...", "content": "<full file>"}]}\n'
+            '2) {"patch": "<unified git diff>"}'
+        ),
+    )
+    user_msg = LLMMessage(
+        role="user",
+        content=(
+            f"instruction.md:\n{instruction_text}\n\n"
+            f"Repository sources:\n{repo_ctx}\n"
+            + (f"\nPrevious attempt feedback:\n{feedback}\n" if feedback else "")
+        ),
+    )
+
+    resp = llm.complete(role, [system_msg, user_msg], response_format="json")
+    payload = parse_llm_json(resp.content)
+    diff_text, files_changed = _apply_payload_in_sandbox(sandbox, payload, runner=runner)
+    logger.info(
+        "implementation_generated",
+        role=role,
+        model=role_cfg.model,
+        files_changed=files_changed,
+    )
+    return SolutionPatch(
+        role=role,
+        model=role_cfg.model,
+        temperature=role_cfg.temperature,
+        prompt_style=role_cfg.prompt_style,
+        patch_diff=diff_text,
+        files_changed=files_changed,
+        applied_cleanly=True,
+    )
+
+
+def generate_oracle_and_implementations(
+    llm: LLMClient,
+    config: TriangulateConfig,
+    spec: Spec,
+    sandboxes: dict[str, RoleSandbox],
+    *,
+    runner: RunnerFn = run_command,
+) -> tuple[SolutionPatch, list[SolutionPatch]]:
+    """Produce hidden oracle patch and N independent implementer patches."""
+    oracle_patch = generate_implementation(
+        llm, "oracle", spec, sandboxes["oracle"], runner=runner
+    )
+    impl_patches: list[SolutionPatch] = []
+    for idx in range(1, len(config.llm.roles.implementers) + 1):
+        role = f"implementer_{idx}"
+        impl_patches.append(
+            generate_implementation(llm, role, spec, sandboxes[role], runner=runner)
+        )
+    return oracle_patch, impl_patches
+
+
+def apply_patch_to_workdir(
+    base_repo_dir: Path,
+    workdir: Path,
+    patch_diff: str,
+    *,
+    runner: RunnerFn = run_command,
+) -> Path:
+    """Copy base_repo_dir to workdir and apply patch_diff cleanly without touching base_repo_dir."""
+    if workdir.exists():
+        shutil.rmtree(workdir)
+    shutil.copytree(
+        base_repo_dir,
+        workdir,
+        ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv"),
+    )
+    _init_sandbox_git_baseline(workdir, runner)
+    patch_file = workdir / ".triangulate_apply.patch"
+    patch_file.write_text(patch_diff, encoding="utf-8", newline="\n")
+    try:
+        runner(
+            ["git", "apply", "--whitespace=nowarn", str(patch_file)],
+            cwd=workdir,
+            timeout_sec=30.0,
+            check=True,
+        )
+    finally:
+        patch_file.unlink(missing_ok=True)
+    return workdir

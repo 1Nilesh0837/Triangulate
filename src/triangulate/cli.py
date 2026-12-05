@@ -9,7 +9,6 @@ from typing import Annotated, Any
 from uuid import uuid4
 
 import typer
-from harbor.lint import lint_task
 from harbor.models.task.task import Task
 from rich.console import Console
 
@@ -22,6 +21,7 @@ from triangulate.logging_utils import (
     configure_logging,
     get_logger,
 )
+from triangulate.packager import lint_harbor_task
 from triangulate.repo.pin import DockerUnavailableError, PinBuildError, pin_and_build
 from triangulate.schemas import RunRecord
 
@@ -252,7 +252,7 @@ def validate(
         raise typer.Exit(code=1)
 
     if strict_lint:
-        findings = lint_task(resolved)
+        findings = lint_harbor_task(resolved)
         if findings:
             for finding in findings:
                 console.print(f"[yellow]{finding.rule}[/yellow] {finding.path}: {finding.message}")

@@ -14,12 +14,12 @@ generation:
   over_generation: 3
   seed: 42
   axes:
-    - parameter_type
+    - new_param_type
     - cross_option_rule
-    - precedence_config_defaults
+    - precedence_defaults
     - help_ux
-    - shell_completion
-    - group_aliases
+    - completion
+    - group_alias
 
 thresholds:
   min_candidates_from_scout: 10

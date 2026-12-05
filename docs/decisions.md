@@ -28,3 +28,14 @@
    - `--local-dev` runs in an isolated local Python 3.12 venv and marks `SuiteBuildRecord` / SQLite ledger / `evidence/pin_build/suite_record.json` with `mode="local-dev"` and `certifiable=false`. Downstream certification stages (`require_certifiable_suite`) refuse non-Docker builds.
 4. **LF Line Endings for Linux Container Compatibility**:
    - Added `.gitattributes` enforcing `eol=lf` on `*.sh`, `*.toml`, `*.py`, `*.md`, `Dockerfile`, and `*.yaml`/`*.yml`, and renormalized the repository.
+
+## 2026-12-05 — Milestone A: Vertical Slice Core Pipeline
+
+1. **BehaviourAxis Canonical Names & Compatibility Aliases**:
+   - Normalized `BehaviourAxis` values to `{new_param_type, cross_option_rule, precedence_defaults, help_ux, completion, group_alias}` while accepting Phase 0 config aliases transparently via Pydantic validation.
+2. **Per-Role Sandbox Isolation (`agents/sandbox.py`)**:
+   - Each role (`test_writer`, `oracle`, `implementer_1..3`, `cheater`) gets an isolated working directory copied without upstream `.git` history so branches/tags/logs never leak, plus path-containment guards raising `SandboxEscapeError` on any cross-role read or traversal.
+3. **Harbor 0.25.0 Shared-Mode Task Verification (`packager.py`)**:
+   - Coding-repo tasks modify `/app` during `solve.sh` and grade `/app` in `/tests/test.sh` using `verifier.environment_mode = "shared"`. `task.toml` explicitly pins `schema_version = "1.4"`, bakes exact `pytest`/`hypothesis`/`pytest-json-report` versions in `environment/Dockerfile`, and declares `[metadata.harbor.lint] ignore = ["shared-verifier", "root-agent"]`.
+4. **Strict Docker-Only Certification Gate (`gates/harbor_gate.py`, `certificate.py`)**:
+   - `run_harbor_gate`, `run_flake_gate`, and `build_certificate` call `require_certifiable_suite(build_record)` and fail closed if `mode != "docker"` or `certifiable != True`.
