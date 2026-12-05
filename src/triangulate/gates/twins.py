@@ -94,16 +94,24 @@ def run_twins_gate(
             "You are Test Writer producing seeded Hypothesis property-based twin tests.\n"
             f"Use `from hypothesis import given, seed, settings, strategies as st` with `@seed({seed})` "
             "and `@settings(max_examples=25, derandomize=True)`.\n"
-            "Every `test_*` function must cite ONE clause via `@pytest.mark.clause('R1')` and docstring `[R1]`.\n"
+            "Every `test_*` function must cite ONE clause via decorator `@pytest.mark.clause('R1')` "
+            "(do NOT add triple-quoted docstrings).\n"
             'Return JSON ONLY: {"twin_test_code": "<full python file>"}.'
         ),
     )
+    src_root = base_repo_dir / "src"
+    pub_modules = sorted(
+        p.relative_to(base_repo_dir).as_posix()
+        for p in (src_root.rglob("*.py") if src_root.is_dir() else base_repo_dir.rglob("*.py"))
+        if not p.name.startswith("_") or p.name == "__init__.py"
+    )[:25]
     user_msg = LLMMessage(
         role="user",
         content=(
             f"Fixed seed: {seed}\n"
-            f"Valid clause IDs: {sorted(valid_clauses)}\n\n"
-            f"instruction.md:\n{spec.instruction_markdown}\n"
+            f"Valid clause IDs: {sorted(valid_clauses)}\n"
+            + (f"Public modules: {', '.join(pub_modules)}\n\n" if pub_modules else "\n")
+            + f"instruction.md:\n{spec.instruction_markdown}\n"
         ),
     )
 

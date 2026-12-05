@@ -168,8 +168,13 @@ def write_spec(
             ),
         )
         resp = llm.complete("spec_writer", [system_msg, user_msg], response_format="json")
-        payload = parse_llm_json(resp.content)
-        spec = _build_spec_from_json(candidate, payload, version=1)
+        try:
+            payload = parse_llm_json(resp.content)
+            spec = _build_spec_from_json(candidate, payload, version=1)
+        except (ValueError, SpecLintError) as exc:
+            last_violations = [f"JSON/schema error: {exc}"]
+            logger.warning("spec_json_rejected_attempt", attempt=attempt, error=str(exc))
+            continue
         violations = lint_spec(spec, internal_symbols=internal_symbols)
         if not violations:
             return spec

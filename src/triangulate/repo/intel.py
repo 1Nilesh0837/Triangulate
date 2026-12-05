@@ -125,8 +125,10 @@ def _extract_file_symbols(
             name = _node_text(name_node, source_bytes)
             qual = f"{module_name}.{class_prefix}.{name}" if class_prefix else f"{module_name}.{name}"
             is_private = name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
-            if is_private or (class_prefix is not None and class_prefix.startswith("_")):
+            if is_private:
                 internal_names.append(name)
+            elif class_prefix is not None and class_prefix.startswith("_"):
+                internal_names.append(f"{class_prefix}.{name}")
             else:
                 kind = "method" if class_prefix else "function"
                 public_symbols.append(
@@ -294,11 +296,15 @@ def build_repo_intel(
                 weak_symbols.append(sym)
         enriched_symbols.append(sym)
 
-    # Highlight primary extension points (classes + top-level public functions/decorators).
+    # Highlight primary public extension points (classes + top-level public functions/decorators),
+    # excluding private submodule helpers (e.g. pkg._internal.*).
     extension_points = [
         sym.qualified_name
         for sym in enriched_symbols
-        if sym.kind == "class" or any("option" in d or "command" in d for d in sym.decorators)
+        if not any(part.startswith("_") for part in sym.module.split("."))
+        and (
+            sym.kind == "class" or any("option" in d or "command" in d for d in sym.decorators)
+        )
     ][:60]
 
     lines = [

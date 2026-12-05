@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -131,32 +132,41 @@ class LLMClient:
         body: dict[str, Any],
         headers: dict[str, str],
     ) -> httpx.Response:
-        attempts = max(1, self.config.llm.max_retries + 1)
+        base_attempts = max(1, self.config.llm.max_retries + 1)
+        rate_limit_attempts = max(base_attempts, 8)
         last_exc: Exception | None = None
-        for attempt in range(attempts):
+        attempt = 0
+        while True:
             try:
                 with self._build_http_client() as client:
                     resp = client.post(url, json=body, headers=headers)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
-                if attempt + 1 >= attempts:
+                if attempt + 1 >= base_attempts:
                     raise LLMProviderError(f"LLM HTTP request failed: {exc}") from exc
                 time.sleep(min(2.0**attempt * 1.5, 20.0))
+                attempt += 1
                 continue
 
-            if resp.status_code in {429, 500, 502, 503, 504} and attempt + 1 < attempts:
-                retry_after = resp.headers.get("retry-after", "").strip()
+            max_for_status = rate_limit_attempts if resp.status_code == 429 else base_attempts
+            if resp.status_code in {429, 500, 502, 503, 504} and attempt + 1 < max_for_status:
                 delay = min(2.0**attempt * 2.0, 30.0)
-                if retry_after:
+                if retry_after := resp.headers.get("retry-after", "").strip():
                     with contextlib.suppress(ValueError):
-                        delay = min(max(float(retry_after), 0.5), 60.0)
+                        delay = max(delay, min(max(float(retry_after), 0.5), 60.0))
+                if match := re.search(r"try again in\s+([0-9]+(?:\.[0-9]+)?)\s*(ms|s)", resp.text, re.IGNORECASE):
+                    raw_wait = float(match.group(1))
+                    if match.group(2).lower() == "ms":
+                        raw_wait /= 1000.0
+                    delay = max(delay, min(raw_wait + 1.0, 65.0))
                 logger.warning(
                     "llm_http_retry",
                     status_code=resp.status_code,
                     attempt=attempt + 1,
-                    delay_sec=delay,
+                    delay_sec=round(delay, 2),
                 )
                 time.sleep(delay)
+                attempt += 1
                 continue
             return resp
 
@@ -241,6 +251,8 @@ class LLMClient:
             body["seed"] = request.seed
         if request.response_format == "json":
             body["response_format"] = {"type": "json_object"}
+        if "groq.com" in base_url or "gpt-oss" in request.model or "qwen3" in request.model:
+            body["reasoning_effort"] = "low"
 
         headers = {"content-type": "application/json"}
         if api_key:
@@ -248,6 +260,44 @@ class LLMClient:
 
         url = f"{base_url}/chat/completions"
         resp = self._post_with_retries(url, body=body, headers=headers)
+        if (
+            resp.status_code == 400
+            and "reasoning_effort" in body
+            and "reasoning_effort" in resp.text
+        ):
+            body = dict(body)
+            body.pop("reasoning_effort", None)
+            resp = self._post_with_retries(url, body=body, headers=headers)
+        if (
+            resp.status_code == 400
+            and "response_format" in body
+            and "json_validate_failed" in resp.text
+        ):
+            logger.warning(
+                "llm_json_mode_fallback",
+                role=request.role,
+                model=request.model,
+            )
+            fallback_body = dict(body)
+            fallback_body.pop("response_format", None)
+            fallback_body["max_tokens"] = max(int(fallback_body.get("max_tokens", 4096)), 4096)
+            resp = self._post_with_retries(url, body=fallback_body, headers=headers)
+        if (
+            resp.status_code == 413
+            and "tokens per minute" in resp.text.lower()
+            and int(body.get("max_tokens", 0)) > 2048
+        ):
+            shrunk_tokens = max(2048, int(body["max_tokens"]) // 2)
+            logger.warning(
+                "llm_tpm_max_tokens_shrink",
+                role=request.role,
+                model=request.model,
+                max_tokens=shrunk_tokens,
+            )
+            shrunk_body = dict(body)
+            shrunk_body["max_tokens"] = shrunk_tokens
+            shrunk_body.pop("response_format", None)
+            resp = self._post_with_retries(url, body=shrunk_body, headers=headers)
         if resp.status_code >= 400:
             raise LLMProviderError(
                 f"OpenAI-compatible API error ({resp.status_code}): {resp.text[:500]}"

@@ -308,11 +308,16 @@ def run_pipeline(
     emit(f"[3/8] novelty      {len(kept)} kept, {dropped_novelty} dropped")
 
     # [4/8]..[7/8] spec + blind build + triangulate + harden
+    survivor_cap = max(
+        config.generation.n_tasks,
+        config.generation.n_tasks * config.generation.over_generation,
+    )
     survivors: list[CandidateSurvivor] = []
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = {
-            pool.submit(
-                _process_candidate,
+    if max(1, workers) == 1:
+        for cand, nov_res in kept:
+            if len(survivors) >= survivor_cap:
+                break
+            result = _process_candidate(
                 cand,
                 nov_res,
                 config,
@@ -326,13 +331,34 @@ def run_pipeline(
                 run_pass_to_pass=run_pass_to_pass,
                 runner=runner,
                 emit=emit,
-            ): cand
-            for cand, nov_res in kept
-        }
-        for fut in as_completed(futures):
-            result = fut.result()
+            )
             if result is not None:
                 survivors.append(result)
+    else:
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = {
+                pool.submit(
+                    _process_candidate,
+                    cand,
+                    nov_res,
+                    config,
+                    llm,
+                    ledger,
+                    active_run_id,
+                    repo_dir,
+                    internal_symbols,
+                    python_exe=py_bin,
+                    suite_duration_sec=build_record.duration_sec,
+                    run_pass_to_pass=run_pass_to_pass,
+                    runner=runner,
+                    emit=emit,
+                ): cand
+                for cand, nov_res in kept
+            }
+            for fut in as_completed(futures):
+                result = fut.result()
+                if result is not None:
+                    survivors.append(result)
 
     # [8/8] Diversity selection + Harbor packaging & certification
     fp_pairs = [(s.candidate, s.fingerprint) for s in survivors]
@@ -342,6 +368,27 @@ def run_pipeline(
     selected_ids = {c.candidate_id for c in selected_cands}
     chosen = [s for s in survivors if s.candidate.candidate_id in selected_ids]
     chosen.sort(key=lambda s: s.candidate.candidate_id)
+
+    if not build_record.certifiable or build_record.mode != "docker":
+        preview_dir = config.paths.workspace_dir.resolve() / "preview_packages"
+        for idx, surv in enumerate(chosen, start=1):
+            task_id = f"task_{idx:02d}"
+            pkg = package_harbor_task(
+                task_id,
+                surv.candidate,
+                surv.spec,
+                surv.oracle_patch,
+                surv.test_path,
+                repo_dir,
+                config,
+                twin_test_file_path=surv.twin_test_path,
+                out_dir=preview_dir,
+                strict_lint=True,
+            )
+            emit(f"[8/8] preview-lint {task_id} ok -> {pkg.task_dir}")
+        failure_cases = ledger.list_failure_cases(active_run_id)
+        export_failure_cases(failure_cases, config.paths.evidence_dir / "failure_cases.json")
+        build_record.ensure_certifiable()
 
     certificates: list[Certificate] = []
     for idx, surv in enumerate(chosen, start=1):

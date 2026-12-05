@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from triangulate.agents.sandbox import RoleSandbox
+from triangulate.agents.sandbox import RoleSandbox, select_relevant_repo_context
 from triangulate.llm.cache import LLMMessage
 from triangulate.llm.client import LLMClient
 from triangulate.llm.json_utils import parse_llm_json
@@ -112,19 +112,6 @@ def validate_clause_citations(
     )
 
 
-def _repo_public_context(sandbox: RoleSandbox, max_files: int = 8) -> str:
-    py_files = [
-        rel
-        for rel in sandbox.list_files()
-        if rel.startswith("repo/src/") and rel.endswith(".py")
-    ][:max_files]
-    snippets: list[str] = []
-    for rel in py_files:
-        text = sandbox.read_text(rel)
-        snippets.append(f"### {rel}\n```python\n{text[:2000]}\n```")
-    return "\n\n".join(snippets)
-
-
 def generate_tests(
     llm: LLMClient,
     spec: Spec,
@@ -138,7 +125,7 @@ def generate_tests(
         raise ValueError(f"Expected 'test_writer' sandbox, got {sandbox.role!r}.")
 
     instruction_text = sandbox.read_text("instruction.md")
-    repo_context = _repo_public_context(sandbox)
+    repo_context = select_relevant_repo_context(sandbox, instruction_text)
     valid_clauses = {c.clause_id for c in spec.clauses}
 
     last_error = ""
@@ -149,9 +136,9 @@ def generate_tests(
             content=(
                 "You are Test Writer for Triangulate. You see ONLY instruction.md and the "
                 "base repository (NO oracle or reference solution).\n"
-                "Write a self-contained pytest module `test_feature.py` where EVERY `test_*` "
-                "function verifies ONE requirement clause using `@pytest.mark.clause('R1')` "
-                "AND docstring `[R1]`.\n"
+                "Write a concise, self-contained pytest module `test_feature.py` where EVERY `test_*` "
+                "function verifies ONE requirement clause using decorator `@pytest.mark.clause('R1')` "
+                "(do NOT add triple-quoted docstrings; 1 focused test per clause, compact code).\n"
                 "Do not leave orphan assertions or uncited tests.\n"
                 'Return JSON ONLY: {"test_code": "<full python file>"}.'
             ),
@@ -166,7 +153,12 @@ def generate_tests(
             ),
         )
         resp = llm.complete("test_writer", [system_msg, user_msg], response_format="json")
-        payload = parse_llm_json(resp.content)
+        try:
+            payload = parse_llm_json(resp.content)
+        except ValueError as exc:
+            last_error = f"JSON parse failed (keep response concise and complete): {exc}"
+            logger.warning("test_writer_json_failed", attempt=attempt, error=last_error)
+            continue
         if not isinstance(payload, dict) or not isinstance(payload.get("test_code"), str):
             last_error = "Response JSON must contain string field 'test_code'."
             continue

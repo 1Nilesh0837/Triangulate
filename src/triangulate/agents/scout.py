@@ -53,7 +53,8 @@ def propose_candidates(
         role="system",
         content=(
             "You are Repo Scout for Triangulate. Propose NEW user-facing FEATURE additions "
-            "(never bug fixes) anchored at real extension points of the repository.\n"
+            "(never bug fixes) anchored at real PUBLIC extension points of the repository.\n"
+            "Do NOT target private/underscore internal modules or helpers (e.g. `._internal`).\n"
             "Return valid JSON ONLY as {\"candidates\": [...]} where each item has:\n"
             "- title: concise feature name\n"
             "- rationale: why this feature fits the architecture\n"

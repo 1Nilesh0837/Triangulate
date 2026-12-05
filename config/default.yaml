@@ -53,19 +53,19 @@ llm:
     test_writer:
       model: claude-sonnet-4-5
       temperature: 0.1
-      max_tokens: 6144
+      max_tokens: 4096
       seed: 103
       prompt_style: clause_traced_pytest
     oracle:
       model: claude-sonnet-4-5
       temperature: 0.0
-      max_tokens: 6144
+      max_tokens: 4096
       seed: 104
       prompt_style: canonical_reference
     classifier:
       model: claude-haiku-4-5
       temperature: 0.0
-      max_tokens: 2048
+      max_tokens: 4096
       seed: 105
       prompt_style: disagreement_triage
     cheater:
@@ -77,17 +77,17 @@ llm:
     implementers:
       - model: claude-sonnet-4-5
         temperature: 0.0
-        max_tokens: 6144
+        max_tokens: 4096
         seed: 201
         prompt_style: minimalist_idiomatic
       - model: claude-haiku-4-5
         temperature: 0.2
-        max_tokens: 6144
+        max_tokens: 4096
         seed: 202
         prompt_style: defensive_explicit
       - model: claude-sonnet-4-5
         temperature: 0.4
-        max_tokens: 6144
+        max_tokens: 4096
         seed: 203
         prompt_style: extensible_protocol
 

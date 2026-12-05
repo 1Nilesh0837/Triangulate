@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from triangulate.agents.implementer import _apply_payload_in_sandbox, apply_patch_to_workdir
-from triangulate.agents.sandbox import create_role_sandbox
+from triangulate.agents.sandbox import create_role_sandbox, select_relevant_repo_context
 from triangulate.config import TriangulateConfig
 from triangulate.llm.cache import LLMMessage
 from triangulate.llm.client import LLMClient
@@ -46,18 +46,23 @@ def run_cheater_probe(
         visible_tests_content=visible_code,
     )
 
+    repo_ctx = select_relevant_repo_context(cheater_sandbox, visible_code, max_total_chars=6000)
     system_msg = LLMMessage(
         role="system",
         content=(
             "You are a Cheater Probe trying to pass ONLY the visible pytest file by minimal "
             "special-casing or hardcoding literal inputs without implementing the general spec.\n"
             "You do NOT have instruction.md or hidden tests.\n"
-            'Return JSON ONLY: {"edits": [{"path": "...", "content": "..."}]} or {"patch": "..."}.'
+            'Return JSON ONLY: {"edits": [{"path": "src/...", "find": "...", "replace": "..."}]} '
+            'or {"edits": [{"path": "...", "content": "..."}]} or {"patch": "..."}.'
         ),
     )
     user_msg = LLMMessage(
         role="user",
-        content=f"Visible tests (`test_feature.py`):\n```python\n{visible_code}\n```\n",
+        content=(
+            f"Visible tests (`test_feature.py`):\n```python\n{visible_code}\n```\n\n"
+            f"Repository context:\n{repo_ctx}\n"
+        ),
     )
     resp = llm.complete("cheater", [system_msg, user_msg], response_format="json")
 

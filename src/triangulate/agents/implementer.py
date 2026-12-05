@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from triangulate.agents.sandbox import RoleSandbox, SandboxEscapeError
+from triangulate.agents.sandbox import (
+    RoleSandbox,
+    SandboxEscapeError,
+    _ast_relevant_excerpt,
+    select_relevant_repo_context,
+)
 from triangulate.config import TriangulateConfig
 from triangulate.llm.cache import LLMMessage
 from triangulate.llm.client import LLMClient
@@ -44,16 +50,34 @@ _STYLE_GUIDANCE: dict[str, str] = {
 }
 
 
-def _repo_context_for_implementer(sandbox: RoleSandbox, max_files: int = 10) -> str:
-    py_files = [
-        rel
-        for rel in sandbox.list_files()
-        if rel.startswith("repo/src/") and rel.endswith(".py")
-    ][:max_files]
-    chunks: list[str] = []
-    for rel in py_files:
-        chunks.append(f"### {rel.removeprefix('repo/')}\n```python\n{sandbox.read_text(rel)[:2400]}\n```")
-    return "\n\n".join(chunks)
+def _hint_lines_for_missing_find(target: Path, find_text: str, max_chars: int = 2200) -> str:
+    if not target.is_file():
+        return ""
+    raw = target.read_text(encoding="utf-8", errors="replace")
+    tokens = {
+        t.lower()
+        for t in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{3,}", find_text)
+        if t.lower() not in {"self", "none", "true", "false", "return", "else", "elif", "typing"}
+    }
+    return _ast_relevant_excerpt(raw, tokens, max_chars)
+
+
+def _replace_trimmed_lines(existing: str, find_str: str, replace_str: str) -> str | None:
+    src_lines = existing.splitlines(keepends=True)
+    find_lines = [ln.rstrip() for ln in find_str.splitlines()]
+    while find_lines and not find_lines[0]:
+        find_lines.pop(0)
+    while find_lines and not find_lines[-1]:
+        find_lines.pop()
+    if not find_lines:
+        return None
+    n = len(find_lines)
+    for start in range(0, len(src_lines) - n + 1):
+        window = [src_lines[start + k].rstrip("\r\n").rstrip() for k in range(n)]
+        if window == find_lines:
+            repl_body = replace_str.rstrip("\r\n") + "\n"
+            return "".join(src_lines[:start]) + repl_body + "".join(src_lines[start + n :])
+    return None
 
 
 def _init_sandbox_git_baseline(repo_dir: Path, runner: RunnerFn) -> None:
@@ -118,15 +142,21 @@ def _apply_payload_in_sandbox(
                 target.write_text(entry["content"], encoding="utf-8", newline="\n")
             elif isinstance(entry.get("find"), str) and isinstance(entry.get("replace"), str):
                 existing = target.read_text(encoding="utf-8")
-                if entry["find"] not in existing:
-                    raise ImplementationError(
-                        f"Find target not found in {rel_repo_path!r}."
-                    )
-                target.write_text(
-                    existing.replace(entry["find"], entry["replace"], 1),
-                    encoding="utf-8",
-                    newline="\n",
-                )
+                find_str = entry["find"]
+                replace_str = entry["replace"]
+                if find_str in existing:
+                    updated = existing.replace(find_str, replace_str, 1)
+                elif find_str.strip() in existing:
+                    updated = existing.replace(find_str.strip(), replace_str.strip(), 1)
+                elif (trimmed := _replace_trimmed_lines(existing, find_str, replace_str)) is not None:
+                    updated = trimmed
+                else:
+                    hint = _hint_lines_for_missing_find(target, find_str)
+                    detail = f"Find target not found in {rel_repo_path!r}."
+                    if hint:
+                        detail += f"\nActual verbatim lines from {rel_repo_path}:\n```python\n{hint}\n```"
+                    raise ImplementationError(detail)
+                target.write_text(updated, encoding="utf-8", newline="\n")
             else:
                 raise ImplementationError(
                     f"Edit entry for {rel_repo_path!r} must include 'content' or 'find'/'replace'."
@@ -177,6 +207,7 @@ def generate_implementation(
     *,
     feedback: str | None = None,
     runner: RunnerFn = run_command,
+    max_attempts: int = 2,
 ) -> SolutionPatch:
     """Generate and apply a solution patch inside an isolated role sandbox."""
     if sandbox.role != role:
@@ -185,32 +216,49 @@ def generate_implementation(
     role_cfg = llm.config.llm.roles.resolve_role(role)
     style_hint = _STYLE_GUIDANCE.get(role_cfg.prompt_style, "Write clean, idiomatic Python.")
     instruction_text = sandbox.read_text("instruction.md")
-    repo_ctx = _repo_context_for_implementer(sandbox)
+    repo_ctx = select_relevant_repo_context(sandbox, instruction_text)
 
-    system_msg = LLMMessage(
-        role="system",
-        content=(
-            f"You are {role} implementing a feature solely from instruction.md and the "
-            f"base repository. Style directive ({role_cfg.prompt_style}): {style_hint}\n"
-            "You CANNOT see any test files or other solutions.\n"
-            "Return JSON ONLY in one of two forms:\n"
-            '1) {"edits": [{"path": "src/click/...", "find": "...", "replace": "..."}]}\n'
-            '   or {"edits": [{"path": "src/click/...", "content": "<full file>"}]}\n'
-            '2) {"patch": "<unified git diff>"}'
-        ),
-    )
-    user_msg = LLMMessage(
-        role="user",
-        content=(
-            f"instruction.md:\n{instruction_text}\n\n"
-            f"Repository sources:\n{repo_ctx}\n"
-            + (f"\nPrevious attempt feedback:\n{feedback}\n" if feedback else "")
-        ),
-    )
+    last_error = ""
+    for attempt in range(1, max_attempts + 1):
+        combined_feedback = "\n".join(x for x in (feedback, last_error) if x)
+        system_msg = LLMMessage(
+            role="system",
+            content=(
+                f"You are {role} implementing a feature solely from instruction.md and the "
+                f"base repository. Style directive ({role_cfg.prompt_style}): {style_hint}\n"
+                "You CANNOT see any test files or other solutions.\n"
+                "Return JSON ONLY using verbatim edits (do NOT emit unified diffs or *** Begin Patch):\n"
+                '{"edits": [{"path": "src/click/...", "find": "<exact existing snippet>", "replace": "<new snippet>"}]}\n'
+                'For brand-new files ONLY you may use {"path": "...", "content": "<full file>"}.'
+            ),
+        )
+        user_msg = LLMMessage(
+            role="user",
+            content=(
+                f"instruction.md:\n{instruction_text}\n\n"
+                f"Repository sources:\n{repo_ctx}\n"
+                + (f"\nPrevious attempt feedback:\n{combined_feedback}\n" if combined_feedback else "")
+            ),
+        )
 
-    resp = llm.complete(role, [system_msg, user_msg], response_format="json")
-    payload = parse_llm_json(resp.content)
-    diff_text, files_changed = _apply_payload_in_sandbox(sandbox, payload, runner=runner)
+        resp = llm.complete(role, [system_msg, user_msg], response_format="json")
+        try:
+            payload = parse_llm_json(resp.content)
+            diff_text, files_changed = _apply_payload_in_sandbox(sandbox, payload, runner=runner)
+            break
+        except (ValueError, ImplementationError) as exc:
+            last_error = str(exc)
+            logger.warning(
+                "implementation_attempt_failed",
+                role=role,
+                attempt=attempt,
+                error=last_error,
+            )
+    else:
+        raise ImplementationError(
+            f"Role {role} failed after {max_attempts} attempts: {last_error}"
+        )
+
     logger.info(
         "implementation_generated",
         role=role,

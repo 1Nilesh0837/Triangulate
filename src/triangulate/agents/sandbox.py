@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import re
 import shutil
 from pathlib import Path
 
@@ -117,6 +119,154 @@ def create_role_sandbox(
         repo_dir=repo_copy,
         allowed_artifacts=frozenset(allowed),
     )
+
+
+def _ast_relevant_excerpt(text: str, keywords: set[str], cap: int) -> str:
+    """Extract verbatim class/method bodies matching keywords via AST, skipping import headers."""
+    lines = text.splitlines()
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return "\n".join(lines[:45])[:cap]
+
+    candidates: list[tuple[int, int, int]] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            seg = "\n".join(lines[node.lineno - 1 : (node.end_lineno or node.lineno)])
+            hits = sum(2 for kw in keywords if kw in node.name.lower()) + sum(
+                1 for kw in keywords if kw in seg.lower()
+            )
+            if node.name.startswith("_"):
+                hits -= 2
+            candidates.append((hits, node.lineno - 1, node.end_lineno or node.lineno))
+        elif isinstance(node, ast.ClassDef):
+            cls_start = node.lineno - 1
+            header_end = min((node.end_lineno or node.lineno), cls_start + 8)
+            cls_hit = 3 if any(kw in node.name.lower() for kw in keywords) else 0
+            candidates.append((cls_hit, cls_start, header_end))
+            for child in node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    end_l = child.end_lineno or child.lineno
+                    seg = "\n".join(lines[child.lineno - 1 : end_l])
+                    hits = cls_hit + sum(2 for kw in keywords if kw in child.name.lower()) + sum(
+                        1 for kw in keywords if kw in seg.lower()
+                    )
+                    if child.name == "__init__":
+                        hits += 2
+                    candidates.append((hits, child.lineno - 1, min(end_l, child.lineno + 32)))
+
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    chosen_ranges: list[tuple[int, int]] = []
+    used = 0
+    for hits, start, end in candidates:
+        if hits <= 0 and chosen_ranges:
+            continue
+        block_lines = min(end, start + 35)
+        cost = sum(len(lines[i]) + 1 for i in range(start, block_lines)) + 25
+        if chosen_ranges and used + cost > cap:
+            continue
+        chosen_ranges.append((start, block_lines))
+        used += cost
+        if used >= cap or len(chosen_ranges) >= 6:
+            break
+
+    if not chosen_ranges and candidates:
+        _, s, e = candidates[0]
+        chosen_ranges.append((s, min(e, s + 35)))
+
+    chosen_ranges.sort()
+    parts = [f"# Lines {s + 1}-{e}\n" + "\n".join(lines[s:e]) for s, e in chosen_ranges]
+    return "\n...\n".join(parts)[:cap]
+
+
+def select_relevant_repo_context(
+    sandbox: RoleSandbox,
+    query_text: str,
+    *,
+    max_total_chars: int = 6200,
+    file_cap_chars: int = 2800,
+) -> str:
+    """Build a compact, query-scored snippet of public repository sources inside a sandbox."""
+    all_py = [
+        rel
+        for rel in sandbox.list_files()
+        if rel.endswith(".py")
+        and not rel.startswith("repo/tests/")
+        and not rel.startswith("generated_tests/")
+    ]
+    src_py = [rel for rel in all_py if rel.startswith("repo/src/")]
+    pool = src_py or [rel for rel in all_py if rel.startswith("repo/")]
+    if not pool:
+        return "(no Python source files found)"
+
+    stopwords = {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "when",
+        "must",
+        "should",
+        "observable",
+        "error",
+        "handling",
+        "requirements",
+        "summary",
+        "click",
+    }
+    keywords = [
+        tok
+        for tok in dict.fromkeys(re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{2,}", query_text.lower()))
+        if tok not in stopwords
+    ]
+    kw_set = set(keywords)
+
+    scored: list[tuple[int, str, str]] = []
+    for rel in pool:
+        text = sandbox.read_text(rel)
+        name = rel.rsplit("/", 1)[-1]
+        stem = name.removesuffix(".py").lower()
+        is_private = name.startswith("_") and name != "__init__.py"
+        hay = f"{rel.lower()}\n{text.lower()}"
+        hits = sum(1 for kw in kw_set if kw in hay)
+        score = hits * 10 - (40 if is_private else 0)
+        if stem in kw_set or (
+            stem == "core"
+            and kw_set
+            & {"command", "group", "option", "parameter", "argument", "context", "alias", "aliases", "help"}
+        ):
+            score += 35
+        if stem == "types" and kw_set & {"paramtype", "type", "choice", "convert", "parameter", "list"}:
+            score += 30
+        if stem == "formatting" and kw_set & {"help", "formatter", "wrap", "usage"}:
+            score += 30
+        if stem == "shell_completion" and kw_set & {"completion", "complete", "bash", "zsh", "fish", "shell"}:
+            score += 30
+        if name == "__init__.py":
+            score += 12
+        scored.append((score, rel, text))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    index_line = "Source files: " + ", ".join(rel.removeprefix("repo/") for rel in pool[:30])
+    chunks: list[str] = [index_line]
+    budget = max(500, max_total_chars - len(index_line))
+
+    for _, rel, text in scored:
+        if budget <= 250:
+            break
+        display_path = rel.removeprefix("repo/")
+        cap = min(file_cap_chars, budget - 40)
+        excerpt = text if len(text) <= cap else _ast_relevant_excerpt(text, kw_set, cap)
+        block = f"### {display_path}\n```python\n{excerpt}\n```"
+        if len(block) > budget:
+            block = block[:budget]
+        chunks.append(block)
+        budget -= len(block) + 2
+
+    return "\n\n".join(chunks)
 
 
 def create_triangulation_sandboxes(

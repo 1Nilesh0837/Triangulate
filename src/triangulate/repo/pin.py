@@ -258,7 +258,7 @@ def _render_pin_dockerfile(has_tests_requirements: bool) -> str:
         "WORKDIR /app\n"
         "COPY . /app\n"
         f"{install_req}"
-        "RUN pip install --no-cache-dir -e . pytest pytest-json-report\n"
+        "RUN pip install --no-cache-dir -e . pytest pytest-json-report hypothesis coverage\n"
     )
 
 
@@ -401,7 +401,7 @@ def _run_local_dev(
             )
             log_chunks.append(f"[python -m venv]\n{venv_res.stdout}\n{venv_res.stderr}\n")
 
-    install_args = ["-e", str(repo_dir), "pytest", "pytest-json-report"]
+    install_args = ["-e", str(repo_dir), "pytest", "pytest-json-report", "hypothesis", "coverage"]
     req_tests = repo_dir / "requirements" / "tests.txt"
     if req_tests.is_file():
         install_args.extend(["-r", str(req_tests)])
