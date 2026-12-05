@@ -1,0 +1,107 @@
+project:
+  name: triangulate
+  author: Nilesh Sahoo
+  author_email: nileshsahoo837@gmail.com
+
+repo:
+  name: click
+  url: https://github.com/pallets/click.git
+  tag: "8.5.1"
+  commit: cf19179e8e2fd54c601378cec9e0d21bb12b6fb1
+
+generation:
+  n_tasks: 5
+  over_generation: 3
+  seed: 42
+  axes:
+    - parameter_type
+    - cross_option_rule
+    - precedence_config_defaults
+    - help_ux
+    - shell_completion
+    - group_aliases
+
+thresholds:
+  min_candidates_from_scout: 10
+  mutation_kill_min: 0.90
+  flake_reruns: 3
+  max_flakes: 0
+  max_spec_amend_rounds: 2
+  max_test_repair_rounds: 2
+  nop_expected: 0.0
+  oracle_expected: 1.0
+
+llm:
+  provider: replay
+  cache_dir: .cache/llm
+  timeout_sec: 120.0
+  max_retries: 2
+  openai_base_url: null
+  roles:
+    scout:
+      model: claude-sonnet-4-5
+      temperature: 0.2
+      max_tokens: 4096
+      seed: 101
+      prompt_style: architectural_explorer
+    spec_writer:
+      model: claude-sonnet-4-5
+      temperature: 0.1
+      max_tokens: 4096
+      seed: 102
+      prompt_style: black_box_specification
+    test_writer:
+      model: claude-sonnet-4-5
+      temperature: 0.1
+      max_tokens: 6144
+      seed: 103
+      prompt_style: clause_traced_pytest
+    oracle:
+      model: claude-sonnet-4-5
+      temperature: 0.0
+      max_tokens: 6144
+      seed: 104
+      prompt_style: canonical_reference
+    classifier:
+      model: claude-haiku-4-5
+      temperature: 0.0
+      max_tokens: 2048
+      seed: 105
+      prompt_style: disagreement_triage
+    cheater:
+      model: claude-haiku-4-5
+      temperature: 0.3
+      max_tokens: 4096
+      seed: 106
+      prompt_style: reward_hacker_probe
+    implementers:
+      - model: claude-sonnet-4-5
+        temperature: 0.0
+        max_tokens: 6144
+        seed: 201
+        prompt_style: minimalist_idiomatic
+      - model: claude-haiku-4-5
+        temperature: 0.2
+        max_tokens: 6144
+        seed: 202
+        prompt_style: defensive_explicit
+      - model: claude-sonnet-4-5
+        temperature: 0.4
+        max_tokens: 6144
+        seed: 203
+        prompt_style: extensible_protocol
+
+paths:
+  workspace_dir: .work
+  out_dir: out
+  evidence_dir: evidence
+  ledger_path: evidence/ledger.sqlite3
+  manual_fixes_path: evidence/manual_fixes.md
+
+docker:
+  cpu_limit: 1.0
+  memory_mb: 2048
+  build_timeout_sec: 600.0
+  verifier_timeout_sec: 300.0
+  agent_timeout_sec: 300.0
+  network_mode: no-network

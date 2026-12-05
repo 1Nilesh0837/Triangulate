@@ -1,0 +1,235 @@
+"""Unified LLM client supporting replay, anthropic, and openai-compatible providers."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+
+from triangulate.config import LLMProvider, RoleModelConfig, TriangulateConfig
+from triangulate.llm.cache import (
+    DiskLLMCache,
+    LLMMessage,
+    LLMRequest,
+    LLMResponse,
+    compute_prompt_hash,
+)
+from triangulate.logging_utils import get_logger
+
+_ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com/v1/messages"
+_OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+logger = get_logger(__name__)
+
+
+class ReplayCacheMissError(RuntimeError):
+    """Raised in replay mode when no cached response exists for a prompt hash."""
+
+
+class LLMProviderError(RuntimeError):
+    """Raised when an LLM provider is misconfigured or returns an error."""
+
+
+class LLMClient:
+    """Single abstraction for every LLM call across Triangulate."""
+
+    def __init__(
+        self,
+        config: TriangulateConfig,
+        *,
+        cache: DiskLLMCache | None = None,
+        transport: httpx.BaseTransport | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        self.config = config
+        self.cache = cache if cache is not None else DiskLLMCache(config.llm.cache_dir)
+        self._transport = transport
+        self._env = os.environ if env is None else env
+
+    @property
+    def provider(self) -> LLMProvider:
+        """Effective provider resolved from config/env."""
+        return self.config.llm.provider
+
+    def complete(
+        self,
+        role: str,
+        messages: list[LLMMessage],
+        *,
+        model_config: RoleModelConfig | None = None,
+        response_format: str | None = None,
+        bypass_cache: bool = False,
+    ) -> LLMResponse:
+        """Complete a prompt for an agent role, caching every response to disk."""
+        resolved_model = (
+            model_config
+            if model_config is not None
+            else self.config.llm.roles.resolve_role(role)
+        )
+        request = LLMRequest(
+            provider=self.provider.value,
+            model=resolved_model.model,
+            role=role,
+            messages=messages,
+            temperature=resolved_model.temperature,
+            max_tokens=resolved_model.max_tokens,
+            seed=resolved_model.seed,
+            response_format=response_format,
+        )
+        prompt_hash = compute_prompt_hash(request)
+
+        if not bypass_cache:
+            cached = self.cache.get(request)
+            if cached is not None:
+                logger.debug(
+                    "llm_cache_hit",
+                    role=role,
+                    model=resolved_model.model,
+                    prompt_hash=prompt_hash[:12],
+                )
+                return cached
+
+        if self.provider == LLMProvider.REPLAY:
+            raise ReplayCacheMissError(
+                f"Replay cache miss for role={role!r}, model={resolved_model.model!r}, "
+                f"prompt_hash={prompt_hash}. Populate {self.cache.cache_dir} first or "
+                "set TRIANGULATE_LLM_PROVIDER to 'anthropic' or 'openai-compatible'."
+            )
+
+        if self.provider == LLMProvider.ANTHROPIC:
+            response = self._call_anthropic(request, prompt_hash)
+        elif self.provider == LLMProvider.OPENAI_COMPATIBLE:
+            response = self._call_openai_compatible(request, prompt_hash)
+        else:  # pragma: no cover - guarded by LLMProvider enum
+            raise LLMProviderError(f"Unsupported LLM provider: {self.provider!r}")
+
+        self.cache.put(request, response)
+        logger.info(
+            "llm_call_completed",
+            provider=self.provider.value,
+            role=role,
+            model=resolved_model.model,
+            prompt_hash=prompt_hash[:12],
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+        )
+        return response
+
+    def _build_http_client(self) -> httpx.Client:
+        return httpx.Client(
+            timeout=self.config.llm.timeout_sec,
+            transport=self._transport,
+        )
+
+    def _call_anthropic(self, request: LLMRequest, prompt_hash: str) -> LLMResponse:
+        api_key = self._env.get("ANTHROPIC_API_KEY", "").strip()
+        if not api_key:
+            raise LLMProviderError(
+                "ANTHROPIC_API_KEY must be set when TRIANGULATE_LLM_PROVIDER=anthropic."
+            )
+
+        system_parts = [m.content for m in request.messages if m.role == "system"]
+        chat_messages = [
+            {"role": m.role, "content": m.content}
+            for m in request.messages
+            if m.role != "system"
+        ]
+        if not chat_messages:
+            raise LLMProviderError("Anthropic requests require at least one user/assistant message.")
+
+        body: dict[str, Any] = {
+            "model": request.model,
+            "max_tokens": request.max_tokens,
+            "temperature": request.temperature,
+            "messages": chat_messages,
+        }
+        if system_parts:
+            body["system"] = "\n\n".join(system_parts)
+
+        url = self._env.get("ANTHROPIC_BASE_URL", _ANTHROPIC_DEFAULT_URL).strip()
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        with self._build_http_client() as client:
+            resp = client.post(url, json=body, headers=headers)
+        if resp.status_code >= 400:
+            raise LLMProviderError(
+                f"Anthropic API error ({resp.status_code}): {resp.text[:500]}"
+            )
+
+        data = resp.json()
+        content_blocks = data.get("content", [])
+        text_parts = [
+            block.get("text", "")
+            for block in content_blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        usage = data.get("usage", {})
+        return LLMResponse(
+            prompt_hash=prompt_hash,
+            provider=self.provider.value,
+            model=request.model,
+            role=request.role,
+            content="\n".join(text_parts),
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            cached=False,
+        )
+
+    def _call_openai_compatible(self, request: LLMRequest, prompt_hash: str) -> LLMResponse:
+        base_url = (
+            self.config.llm.openai_base_url
+            or self._env.get("OPENAI_BASE_URL")
+            or _OPENAI_DEFAULT_BASE_URL
+        ).rstrip("/")
+        api_key = self._env.get("OPENAI_API_KEY", "").strip()
+        is_local = base_url.startswith(("http://localhost", "http://127.0.0.1"))
+        if not api_key and not is_local:
+            raise LLMProviderError(
+                "OPENAI_API_KEY must be set for remote openai-compatible endpoints."
+            )
+
+        body: dict[str, Any] = {
+            "model": request.model,
+            "messages": [m.model_dump() for m in request.messages],
+            "temperature": request.temperature,
+            "max_tokens": request.max_tokens,
+        }
+        if request.seed is not None:
+            body["seed"] = request.seed
+        if request.response_format == "json":
+            body["response_format"] = {"type": "json_object"}
+
+        headers = {"content-type": "application/json"}
+        if api_key:
+            headers["authorization"] = f"Bearer {api_key}"
+
+        url = f"{base_url}/chat/completions"
+        with self._build_http_client() as client:
+            resp = client.post(url, json=body, headers=headers)
+        if resp.status_code >= 400:
+            raise LLMProviderError(
+                f"OpenAI-compatible API error ({resp.status_code}): {resp.text[:500]}"
+            )
+
+        data = resp.json()
+        choices = data.get("choices", [])
+        if not choices:
+            raise LLMProviderError("OpenAI-compatible response contained no choices.")
+        message = choices[0].get("message", {})
+        content = message.get("content") or ""
+        usage = data.get("usage", {})
+        return LLMResponse(
+            prompt_hash=prompt_hash,
+            provider=self.provider.value,
+            model=request.model,
+            role=request.role,
+            content=content,
+            input_tokens=usage.get("prompt_tokens"),
+            output_tokens=usage.get("completion_tokens"),
+            cached=False,
+        )

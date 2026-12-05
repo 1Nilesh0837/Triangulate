@@ -1,0 +1,28 @@
+# Python & environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & local env
+.env
+
+# Runtime caches, workspaces, and generated outputs
+.cache/
+.work/
+out/
+evidence/*.sqlite3
+evidence/*.sqlite3-wal
+evidence/*.sqlite3-shm
+evidence/runs/
+jobs/
+trials/
+htmlcov/
+.coverage
