@@ -28,6 +28,7 @@ check: lint typecheck test
 
 demo:
 	$(TRIANGULATE) run --repo click --commit cf19179e8e2fd54c601378cec9e0d21bb12b6fb1 --tasks 5
+	$(TRIANGULATE) report
 
 clean:
 	$(TRIANGULATE) clean

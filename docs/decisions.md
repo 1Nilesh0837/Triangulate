@@ -51,3 +51,12 @@
 3. **Greedy Farthest-First Diversity & Resume (`diversity.py`, `pipeline.py`)**:
    - Behaviour fingerprints combine axis, changed files, changed symbols, clause count, and title/summary tokens; greedy max-min selection picks `n_tasks` distinct survivors and exports all rejected/pruned candidates to `evidence/failure_cases.json`.
    - Added thread-safe SQLite ledger locking and `--resume-run` / `--workers` flags on `triangulate run`.
+
+## 2026-12-05 — Milestone C: Static Report, Technical Docs, and Demo Deliverables
+
+1. **Zero-Server Static HTML Dashboard (`src/triangulate/report/renderer.py`, `templates/dashboard.html.j2`)**:
+   - All CSS is inlined with zero external CDNs or network requests so `evidence/report/index.html` opens directly via `file://`.
+   - Includes a "How to read this certificate" box, certified tasks summary table, expandable raw `certificate.json` per task, relative links to `out/` and `evidence/`, and the full `failure_cases` table.
+2. **Demo & Documentation Deliverables**:
+   - Updated `docs/technical.md` with observed `.venv` tool versions and declared model configs, updated `README.md` with Docker and PowerShell setup/run commands, and added `scripts/demo.ps1` + updated `Makefile`.
+   - Kept `adapters/zod.py` and `adapters/jsoncpp.py` as documented stubs.

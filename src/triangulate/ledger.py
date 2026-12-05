@@ -158,9 +158,10 @@ class RunLedger:
 
     def get_run(self, run_id: str) -> RunRecord | None:
         """Fetch a run record by ID."""
-        row = self._conn.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
         if row is None:
             return None
         return RunRecord(
@@ -174,6 +175,14 @@ class RunLedger:
             started_at=row["started_at"],
             finished_at=row["finished_at"],
         )
+
+    def get_latest_run_id(self) -> str | None:
+        """Return the most recently created run_id in the ledger, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
+        return str(row["run_id"]) if row is not None else None
 
     def record_suite_build(self, build: SuiteBuildRecord) -> int:
         """Record baseline pinned repository test suite execution."""

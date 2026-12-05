@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Triangulate Validity Report — {{ run.repo_name }} @ {{ run.base_commit[:12] }}</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #0f766e;
+      --accent-soft: #ccfbf1;
+      --pass-bg: #dcfce7;
+      --pass-fg: #166534;
+      --fail-bg: #fee2e2;
+      --fail-fg: #991b1b;
+      --warn-bg: #fef3c7;
+      --warn-fg: #92400e;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.55;
+    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem 2rem;
+      margin-bottom: 1.5rem;
+    }
+    h1 { margin: 0 0 0.4rem 0; font-size: 1.75rem; letter-spacing: -0.02em; }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem 1.75rem;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    code, pre { font-family: var(--mono); font-size: 0.86rem; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
+    }
+    .card-label { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .card-value { font-size: 1.5rem; font-weight: 700; margin-top: 0.25rem; }
+    .explainer {
+      background: #f0fdfa;
+      border: 1px solid #99f6e4;
+      border-radius: 10px;
+      padding: 1.15rem 1.5rem;
+      margin-bottom: 1.75rem;
+    }
+    .explainer h2 { margin: 0 0 0.5rem 0; font-size: 1.05rem; color: #115e59; }
+    .explainer ul { margin: 0; padding-left: 1.2rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.35rem 1.5rem; font-size: 0.9rem; }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    section h2 { margin-top: 0; font-size: 1.2rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 0.7rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: #f8fafc; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+    }
+    .badge-pass { background: var(--pass-bg); color: var(--pass-fg); }
+    .badge-fail { background: var(--fail-bg); color: var(--fail-fg); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
+    details { margin-top: 0.5rem; }
+    summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 0.88rem; }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 1rem;
+      border-radius: 8px;
+      overflow-x: auto;
+      margin: 0.65rem 0 0 0;
+    }
+    .links a {
+      color: var(--accent);
+      text-decoration: none;
+      margin-right: 0.9rem;
+      font-size: 0.88rem;
+    }
+    .links a:hover { text-decoration: underline; }
+    footer { color: var(--muted); font-size: 0.84rem; text-align: center; margin-top: 2rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Triangulate — Eval Assurance Dashboard</h1>
+      <div class="meta">
+        <span><strong>Author:</strong> {{ author }}</span>
+        <span><strong>Run ID:</strong> <code>{{ run.run_id }}</code></span>
+        <span><strong>Repo:</strong> <code>{{ run.repo_name }}</code> @ <code>{{ run.base_commit }}</code></span>
+        <span><strong>Provider:</strong> <code>{{ run.provider }}</code></span>
+        <span><strong>Status:</strong> <span class="badge {{ 'badge-pass' if run.status == 'completed' else 'badge-warn' }}">{{ run.status }}</span></span>
+      </div>
+    </header>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-label">Baseline Suite</div>
+        <div class="card-value">
+          {% if suite_build %}
+            {{ suite_build.passed }} passed
+          {% else %}
+            N/A
+          {% endif %}
+        </div>
+        <div style="font-size:0.82rem;color:var(--muted);">
+          {% if suite_build %}
+            mode={{ suite_build.mode }} | certifiable={{ suite_build.certifiable }}
+          {% endif %}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-label">Candidates Proposed</div>
+        <div class="card-value">{{ candidates | length }}</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Tasks Certified</div>
+        <div class="card-value">{{ certificates | length }} / {{ run.n_tasks }}</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Failure Cases Logged</div>
+        <div class="card-value">{{ failure_cases | length }}</div>
+      </div>
+    </div>
+
+    <div class="explainer">
+      <h2>How to Read This Validity Certificate</h2>
+      <ul>
+        <li><strong>nop = 0.0:</strong> Unpatched repo fails the Harbor verifier (proves tests do not auto-pass).</li>
+        <li><strong>oracle = 1.0:</strong> Reference solution passes inside Harbor container (proves solvability).</li>
+        <li><strong>solutions_agree = N/N:</strong> Independent blind implementations + oracle all agree (defeats over-strict tests &amp; ambiguous specs).</li>
+        <li><strong>mutants_killed_pct &ge; 90%:</strong> AST mutants injected into oracle diff are caught by the test suite.</li>
+        <li><strong>twin_tests_pass &amp; cheater_failed:</strong> Seeded Hypothesis twins defeat hardcoded special-casing probes.</li>
+        <li><strong>flakes = 0/K &amp; novelty_verified:</strong> Zero nondeterministic flakes across K Harbor reruns; absent from upstream HEAD/changelog.</li>
+      </ul>
+    </div>
+
+    <section>
+      <h2>Certified Harbor Tasks</h2>
+      {% if certificates %}
+      <table>
+        <thead>
+          <tr>
+            <th>Task</th>
+            <th>Axis</th>
+            <th>nop</th>
+            <th>oracle</th>
+            <th>agree</th>
+            <th>mutants</th>
+            <th>twins</th>
+            <th>cheater</th>
+            <th>flakes</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in task_rows %}
+          <tr>
+            <td><strong><code>{{ item.cert.task_id }}</code></strong><br><span style="color:var(--muted);font-size:0.84rem;">{{ item.title }}</span></td>
+            <td><code>{{ item.axis }}</code></td>
+            <td><code>{{ "%.1f" | format(item.cert.nop) }}</code></td>
+            <td><code>{{ "%.1f" | format(item.cert.oracle) }}</code></td>
+            <td><code>{{ item.cert.solutions_agree }}</code></td>
+            <td><code>{{ "%.1f%%" | format(item.cert.mutants_killed_pct) }}</code></td>
+            <td><span class="badge {{ 'badge-pass' if item.cert.twin_tests_pass else 'badge-fail' }}">{{ item.cert.twin_tests_pass }}</span></td>
+            <td><span class="badge {{ 'badge-pass' if item.cert.cheater_failed else 'badge-fail' }}">{{ 'blocked' if item.cert.cheater_failed else 'leaked' }}</span></td>
+            <td><code>{{ item.cert.flakes }}</code></td>
+            <td><span class="badge badge-pass">CERTIFIED</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p style="color:var(--muted);">No certified tasks emitted for this run yet.</p>
+      {% endif %}
+    </section>
+
+    {% if task_rows %}
+    <section>
+      <h2>Per-Task Certificates &amp; Evidence Links</h2>
+      {% for item in task_rows %}
+      <div style="padding: 0.9rem 0; border-bottom: 1px solid var(--border);">
+        <div>
+          <strong><code>{{ item.cert.task_id }}</code></strong> — {{ item.title }}
+          <span class="badge badge-pass" style="margin-left:0.5rem;">{{ item.cert.spec_clauses | join(", ") }}</span>
+        </div>
+        <div class="links" style="margin-top:0.4rem;">
+          <a href="{{ item.out_rel }}/instruction.md">instruction.md</a>
+          <a href="{{ item.out_rel }}/task.toml">task.toml</a>
+          <a href="{{ item.out_rel }}/certificate.json">certificate.json</a>
+          <a href="{{ item.evidence_rel }}/agreement_matrix.json">agreement_matrix.json</a>
+          <a href="{{ item.evidence_rel }}/mutation_report.json">mutation_report.json</a>
+          <a href="{{ item.evidence_rel }}/twins_report.json">twins_report.json</a>
+          <a href="{{ item.evidence_rel }}/cheater_report.json">cheater_report.json</a>
+        </div>
+        <details>
+          <summary>Inspect raw certificate.json</summary>
+          <pre>{{ item.cert_json }}</pre>
+        </details>
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    <section>
+      <h2>Failure Cases ({{ failure_cases | length }})</h2>
+      {% if failure_cases %}
+      <table>
+        <thead>
+          <tr>
+            <th>Candidate</th>
+            <th>Stage</th>
+            <th>Reason</th>
+            <th>Recorded At</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for fc in failure_cases %}
+          <tr>
+            <td><code>{{ fc.candidate_id }}</code></td>
+            <td><span class="badge badge-fail">{{ fc.stage }}</span></td>
+            <td>{{ fc.reason }}</td>
+            <td><code>{{ fc.created_at }}</code></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p style="color:var(--muted);">No rejected candidates logged for this run.</p>
+      {% endif %}
+    </section>
+
+    <footer>
+      Generated offline by Triangulate ({{ generated_at }}) — static HTML report, zero server or network dependencies.
+    </footer>
+  </div>
+</body>
+</html>

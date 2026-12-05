@@ -1,37 +1,47 @@
 # Triangulate
 
-> **Eval Assurance coding-task factory** by Nilesh Sahoo (`https://github.com/1Nilesh0837/Triangulate`)
+> **Eval Assurance coding-task factory** by Nilesh Sahoo  
+> GitHub: `https://github.com/1Nilesh0837/Triangulate`
 
-Triangulate manufactures Harbor 0.25.x feature-development benchmark tasks from a pinned open-source repository commit and issues a machine-checkable `certificate.json` plus a static HTML report for every shipped task.
+Triangulate manufactures Harbor 0.25.x feature-development tasks from a pinned open-source repository commit (`pallets/click` tag `8.5.1`, `cf19179e8e2fd54c601378cec9e0d21bb12b6fb1`) and issues a machine-checkable `certificate.json` plus a self-contained static HTML report for every shipped task.
 
-## Core Mechanism: Blind Triangulation
-- **Spec Writer**, **Test Writer**, **Oracle**, and **N=3 Implementers** run in isolated workspaces containing only `instruction.md` (numbered requirements `R1..Rn`) and the pinned repository.
-- Independent solution disagreement exposes ambiguous specs; mutation testing (`>=90%` killed), seeded Hypothesis twin tests, a cheater probe, and Harbor `nop`/`oracle` + `K`-rerun flake checks gate every task.
+## One-Command Setup & Run
 
-## Quick Setup (Python 3.12 + `uv`)
-
-```bash
-make setup
-triangulate --help
-```
-
-Or inside CPU-only Docker:
-
+### Option 1: Dockerized (Recommended for Judges)
 ```bash
 docker build -t triangulate:latest .
-docker run --rm triangulate:latest --help
+docker run --rm -e TRIANGULATE_LLM_PROVIDER=anthropic -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v $(pwd)/out:/workspace/out \
+  -v $(pwd)/evidence:/workspace/evidence \
+  triangulate:latest run --repo click --commit cf19179e8e2fd54c601378cec9e0d21bb12b6fb1 --tasks 5
 ```
 
-## Run Pipeline
-
+### Option 2: Linux / macOS (`make`)
 ```bash
-triangulate run --repo click --commit cf19179e8e2fd54c601378cec9e0d21bb12b6fb1 --tasks 5
+make setup
+make demo
 ```
+
+### Option 3: Windows PowerShell (`uv` + `scripts/demo.ps1`)
+```powershell
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
+.\scripts\demo.ps1
+```
+
+## CLI Commands
+- `triangulate run --repo click --commit cf19179e8e2fd54c601378cec9e0d21bb12b6fb1 --tasks 5 [--workers 2] [--resume-run <run_id>] [--local-dev]`
+- `triangulate validate out/task_01`
+- `triangulate report [--run-id <run_id>] [--output evidence/report/index.html]`
+- `triangulate clean [--all]`
 
 ## Configuration & LLM Providers
-Select the LLM provider via `TRIANGULATE_LLM_PROVIDER` (or in `config/default.yaml`):
-- `replay` (default): deterministic offline replay from `.cache/llm/` keyed by canonical prompt hash.
-- `anthropic`: Anthropic Messages API (`ANTHROPIC_API_KEY`).
-- `openai-compatible`: OpenAI Chat Completions API or local Ollama (`OPENAI_BASE_URL`, `OPENAI_API_KEY`).
+Configure via `.env` (see `.env.example`) and `config/default.yaml`:
+- `TRIANGULATE_LLM_PROVIDER=replay` (default deterministic disk cache under `.cache/llm/`)
+- `TRIANGULATE_LLM_PROVIDER=anthropic` (`ANTHROPIC_API_KEY`)
+- `TRIANGULATE_LLM_PROVIDER=openai-compatible` (`OPENAI_BASE_URL`, `OPENAI_API_KEY`; works with local Ollama `http://localhost:11434/v1`)
 
-Every LLM call is cached to disk, and all role-specific model names are loaded from `config/default.yaml`.
+All outputs land under `out/task_01..task_05/` and `evidence/`, with the static dashboard at `evidence/report/index.html` (open directly via `file://`, no web server needed).
+
+See [docs/harbor_notes.md](docs/harbor_notes.md), [docs/technical.md](docs/technical.md), and [docs/decisions.md](docs/decisions.md) for architecture and Harbor 0.25.0 details.

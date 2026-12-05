@@ -26,6 +26,7 @@ from triangulate.packager import lint_harbor_task
 from triangulate.pipeline import run_pipeline
 from triangulate.repo.pin import DockerUnavailableError, PinBuildError
 from triangulate.repo.runner import safe_rmtree
+from triangulate.report.renderer import render_static_report
 from triangulate.schemas import RunRecord
 
 app = typer.Typer(
@@ -244,9 +245,16 @@ def run(
                 raise typer.Exit(code=1) from exc
 
             ledger.finish_run(run_id, status="completed")
+            report_path = render_static_report(
+                summary.run_id,
+                cfg.paths.evidence_dir / "report" / "index.html",
+                config=cfg,
+                ledger=ledger,
+            )
             console.print(
                 f"[green]Pipeline complete:[/green] {len(summary.certificates)}/{cfg.generation.n_tasks} "
-                f"tasks certified, {len(summary.failure_cases)} failure case(s) logged."
+                f"tasks certified, {len(summary.failure_cases)} failure case(s) logged. "
+                f"Dashboard: {report_path}"
             )
             return
     finally:
@@ -294,14 +302,21 @@ def report(
         Path | None,
         typer.Option("--config", "-c", help="Path to YAML configuration file."),
     ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Output HTML file path."),
+    ] = None,
 ) -> None:
-    """Generate the static Jinja2 HTML dashboard (implemented in Phase 9)."""
+    """Generate the self-contained Jinja2 static HTML dashboard."""
     cfg = load_config(config_path)
-    console.print(
-        f"[yellow]Report generator scheduled for Phase 9.[/yellow] "
-        f"run_id={run_id or 'latest'}, ledger={cfg.paths.ledger_path}"
-    )
-    raise typer.Exit(code=1)
+    out_path = output or (cfg.paths.evidence_dir / "report" / "index.html")
+    with RunLedger(cfg.paths.ledger_path) as ledger:
+        target_run = run_id or ledger.get_latest_run_id()
+        if target_run is None:
+            console.print("[red]No runs found in SQLite ledger.[/red]")
+            raise typer.Exit(code=1)
+        rendered = render_static_report(target_run, out_path, config=cfg, ledger=ledger)
+    console.print(f"[green]Static HTML report written:[/green] {rendered.resolve()}")
 
 
 @app.command()
