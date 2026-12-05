@@ -22,6 +22,7 @@ from triangulate.logging_utils import (
     configure_logging,
     get_logger,
 )
+from triangulate.repo.pin import DockerUnavailableError, PinBuildError, pin_and_build
 from triangulate.schemas import RunRecord
 
 app = typer.Typer(
@@ -97,7 +98,7 @@ def run(
     ] = None,
     commit: Annotated[
         str | None,
-        typer.Option("--commit", help="Pinned commit SHA (7-40 hex chars)."),
+        typer.Option("--commit", help="Pinned full 40-character commit SHA."),
     ] = None,
     tasks: Annotated[
         int | None,
@@ -123,6 +124,13 @@ def run(
         typer.Option(
             "--dry-run",
             help="Initialize config, ledger, and logging without executing Docker/LLM stages.",
+        ),
+    ] = False,
+    local_dev: Annotated[
+        bool,
+        typer.Option(
+            "--local-dev",
+            help="Fallback to a local venv when Docker is unavailable (marks build non-certifiable).",
         ),
     ] = False,
 ) -> None:
@@ -190,12 +198,34 @@ def run(
                 )
                 return
 
-            ledger.finish_run(run_id, status="not_implemented")
-            console.print(
-                "[yellow]Phase 0 scaffold active:[/yellow] stage execution begins in Phase 1 "
-                "(pin+build). Re-run with `--dry-run` to verify scaffold state."
+            try:
+                build = pin_and_build(cfg, run_id, ledger=ledger, local_dev=local_dev)
+            except DockerUnavailableError as exc:
+                ledger.finish_run(run_id, status="docker_unavailable")
+                console.print(f"[red][1/8] pin+build failed:[/red] {exc}")
+                raise typer.Exit(code=1) from exc
+            except PinBuildError as exc:
+                ledger.finish_run(run_id, status="pin_build_failed")
+                console.print(f"[red][1/8] pin+build failed:[/red] {exc}")
+                raise typer.Exit(code=1) from exc
+
+            cert_note = (
+                "mode=docker, certifiable=true"
+                if build.certifiable
+                else f"mode={build.mode}, certifiable=false"
             )
-            raise typer.Exit(code=1)
+            console.print(
+                f"[green]\\[1/8] pin+build ok[/green], suite green "
+                f"({build.passed} passed, {build.skipped} skipped, "
+                f"{build.xfailed} xfailed in {build.duration_sec:.2f}s) "
+                f"\\[{cert_note}]"
+            )
+            ledger.finish_run(run_id, status="phase1_complete")
+            console.print(
+                "[yellow]Stages [2/8]..[8/8] await Phases 2-9.[/yellow] "
+                f"Evidence written to {cfg.paths.evidence_dir / 'pin_build'}"
+            )
+            return
     finally:
         clear_run_context()
 

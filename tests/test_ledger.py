@@ -40,11 +40,18 @@ def test_ledger_persists_runs_builds_candidates_gates_and_certificates(tmp_path:
                 repo_name="click",
                 base_commit="cf19179e8e2fd54c601378cec9e0d21bb12b6fb1",
                 passed=2434,
+                failed=0,
                 skipped=24,
                 xfailed=1,
-                failed=0,
-                runtime_sec=3.6,
+                errors=0,
+                duration_sec=3.6,
+                python_version="Python 3.12.13",
+                pip_freeze_hash="b" * 64,
+                image_id="sha256:deadbeef",
+                working_tree_clean=True,
                 is_green=True,
+                mode="docker",
+                certifiable=True,
             )
         )
         cand = Candidate(

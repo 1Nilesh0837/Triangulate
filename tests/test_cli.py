@@ -42,7 +42,7 @@ def test_cli_run_dry_run_records_ledger(tmp_path: Path) -> None:
             "--repo",
             "click",
             "--commit",
-            "cf19179e",
+            "cf19179e8e2fd54c601378cec9e0d21bb12b6fb1",
             "--tasks",
             "5",
             "--dry-run",

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -99,15 +99,37 @@ class SuiteBuildRecord(BaseModel):
 
     run_id: str = Field(..., min_length=1)
     repo_name: str = Field(..., min_length=1)
-    base_commit: str = Field(..., min_length=7, max_length=40)
+    base_commit: str = Field(..., min_length=40, max_length=40)
     passed: int = Field(..., ge=0)
+    failed: int = Field(..., ge=0)
     skipped: int = Field(..., ge=0)
     xfailed: int = Field(..., ge=0)
-    failed: int = Field(..., ge=0)
-    runtime_sec: float = Field(..., ge=0.0)
+    errors: int = Field(default=0, ge=0)
+    duration_sec: float = Field(..., ge=0.0)
+    python_version: str = Field(..., min_length=1)
+    pip_freeze_hash: str = Field(..., min_length=64, max_length=64)
+    image_id: str | None = None
+    working_tree_clean: bool = True
     is_green: bool
-    stdout_path: str | None = None
+    mode: Literal["docker", "local-dev"] = "docker"
+    certifiable: bool = True
+    report_path: str | None = None
+    log_path: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
+
+    def ensure_certifiable(self) -> None:
+        """Fail closed if this build record did not run green inside Docker."""
+        if self.mode != "docker" or not self.certifiable:
+            raise RuntimeError(
+                f"SuiteBuildRecord for {self.repo_name}@{self.base_commit[:8]} "
+                f"has mode={self.mode!r}, certifiable={self.certifiable}; "
+                "certification stages require mode='docker' and certifiable=True."
+            )
+        if not self.is_green:
+            raise RuntimeError(
+                f"SuiteBuildRecord for {self.repo_name}@{self.base_commit[:8]} "
+                f"is not green (failed={self.failed}, errors={self.errors})."
+            )
 
 
 class FailureCase(BaseModel):

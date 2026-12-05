@@ -22,6 +22,7 @@ evidence/*.sqlite3
 evidence/*.sqlite3-wal
 evidence/*.sqlite3-shm
 evidence/runs/
+evidence/pin_build/
 jobs/
 trials/
 htmlcov/

@@ -14,7 +14,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from triangulate.schemas import BehaviourAxis
 
-_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _DEFAULT_CONFIG_PATH = Path("config/default.yaml")
 
@@ -45,17 +44,23 @@ class RepoConfig(BaseModel):
     name: str = Field(..., min_length=1)
     url: str = Field(..., min_length=1)
     tag: str | None = None
-    commit: str = Field(..., min_length=7, max_length=40)
+    commit: str = Field(..., min_length=40, max_length=40)
 
     @field_validator("commit")
     @classmethod
     def _validate_commit_sha(cls, value: str) -> str:
         cleaned = value.strip().lower()
-        if not _HEX_SHA_RE.match(cleaned):
+        if not _FULL_SHA_RE.match(cleaned):
             raise ValueError(
-                f"Repository commit must be 7-40 hexadecimal characters; got {value!r}."
+                "Repository commit must be a full 40-character hexadecimal SHA; "
+                f"got {value!r}."
             )
         return cleaned
+
+    @property
+    def short_sha(self) -> str:
+        """Return 8-character prefix for tags and directory names."""
+        return self.commit[:8]
 
     @property
     def is_full_sha(self) -> bool:

@@ -50,17 +50,27 @@ def test_env_overrides_select_provider_and_models(tmp_path: Path) -> None:
 
 
 def test_cli_overrides_merge_cleanly() -> None:
+    alt_sha = "a" * 40
     cfg = load_config(
         overrides={
-            "repo": {"name": "click", "commit": "cf19179e"},
+            "repo": {"name": "click", "commit": alt_sha},
             "generation": {"n_tasks": 3, "seed": 99},
         },
         env={},
     )
-    assert cfg.repo.commit == "cf19179e"
-    assert cfg.repo.is_full_sha is False
+    assert cfg.repo.commit == alt_sha
+    assert cfg.repo.is_full_sha is True
+    assert cfg.repo.short_sha == "aaaaaaaa"
     assert cfg.generation.n_tasks == 3
     assert cfg.generation.seed == 99
+
+
+def test_short_sha_rejected_at_config_validation() -> None:
+    with pytest.raises(ConfigError):
+        load_config(
+            overrides={"repo": {"name": "click", "commit": "cf19179e"}},
+            env={},
+        )
 
 
 def test_missing_model_fails_closed(tmp_path: Path) -> None:

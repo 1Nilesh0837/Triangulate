@@ -40,12 +40,21 @@ CREATE TABLE IF NOT EXISTS suite_builds (
     repo_name TEXT NOT NULL,
     base_commit TEXT NOT NULL,
     passed INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
     skipped INTEGER NOT NULL,
     xfailed INTEGER NOT NULL,
-    failed INTEGER NOT NULL,
-    runtime_sec REAL NOT NULL,
+    errors INTEGER NOT NULL,
+    duration_sec REAL NOT NULL,
+    python_version TEXT NOT NULL,
+    pip_freeze_hash TEXT NOT NULL,
+    image_id TEXT,
+    working_tree_clean INTEGER NOT NULL,
     is_green INTEGER NOT NULL,
-    stdout_path TEXT,
+    mode TEXT NOT NULL,
+    certifiable INTEGER NOT NULL,
+    report_path TEXT,
+    log_path TEXT,
+    record_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 
@@ -170,21 +179,32 @@ class RunLedger:
             cursor = self._conn.execute(
                 """
                 INSERT INTO suite_builds (
-                    run_id, repo_name, base_commit, passed, skipped, xfailed,
-                    failed, runtime_sec, is_green, stdout_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    run_id, repo_name, base_commit, passed, failed, skipped, xfailed,
+                    errors, duration_sec, python_version, pip_freeze_hash, image_id,
+                    working_tree_clean, is_green, mode, certifiable, report_path,
+                    log_path, record_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     build.run_id,
                     build.repo_name,
                     build.base_commit,
                     build.passed,
+                    build.failed,
                     build.skipped,
                     build.xfailed,
-                    build.failed,
-                    build.runtime_sec,
+                    build.errors,
+                    build.duration_sec,
+                    build.python_version,
+                    build.pip_freeze_hash,
+                    build.image_id,
+                    1 if build.working_tree_clean else 0,
                     1 if build.is_green else 0,
-                    build.stdout_path,
+                    build.mode,
+                    1 if build.certifiable else 0,
+                    build.report_path,
+                    build.log_path,
+                    build.model_dump_json(),
                     build.created_at.isoformat(),
                 ),
             )
@@ -193,23 +213,11 @@ class RunLedger:
     def get_suite_builds(self, run_id: str) -> list[SuiteBuildRecord]:
         """Return all suite builds associated with a run."""
         rows = self._conn.execute(
-            "SELECT * FROM suite_builds WHERE run_id = ? ORDER BY id ASC",
+            "SELECT record_json FROM suite_builds WHERE run_id = ? ORDER BY id ASC",
             (run_id,),
         ).fetchall()
         return [
-            SuiteBuildRecord(
-                run_id=str(row["run_id"]),
-                repo_name=str(row["repo_name"]),
-                base_commit=str(row["base_commit"]),
-                passed=int(row["passed"]),
-                skipped=int(row["skipped"]),
-                xfailed=int(row["xfailed"]),
-                failed=int(row["failed"]),
-                runtime_sec=float(row["runtime_sec"]),
-                is_green=bool(row["is_green"]),
-                stdout_path=row["stdout_path"],
-                created_at=row["created_at"],
-            )
+            SuiteBuildRecord.model_validate_json(str(row["record_json"]))
             for row in rows
         ]
 

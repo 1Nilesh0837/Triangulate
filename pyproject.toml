@@ -68,3 +68,6 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 addopts = "-ra"
+markers = [
+  "docker: real integration test requiring a running Docker daemon",
+]

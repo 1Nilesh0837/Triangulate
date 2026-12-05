@@ -16,3 +16,15 @@
    - Kept `adapters/` at repository root as specified in the repo layout (`adapters/click.py`, `zod.py`, `jsoncpp.py`) and configured both `src/triangulate` and `adapters` in `pyproject.toml` so both install cleanly.
 6. **Project Ownership & Author Metadata**:
    - All project metadata, documentation, and generated Harbor `[task].authors` default to `Nilesh Sahoo <nileshsahoo837@gmail.com>`.
+
+## 2026-12-05 — Phase 1: Pin and Build
+
+1. **Strict 40-Character SHA Enforcement**:
+   - `RepoConfig.commit` enforces `^[0-9a-fA-F]{40}$` at config validation (short SHAs are rejected immediately). `pin_and_build` additionally verifies `git rev-parse HEAD` matches the 40-char SHA post-checkout.
+2. **Unified Subprocess Helper (`repo/runner.py`)**:
+   - All `git`, `docker`, `uv`, and `pytest` subprocess calls execute via `run_command(..., shell=False)` with explicit timeouts, UTF-8 capture, and Windows-safe POSIX mount normalization (`docker_mount_arg`).
+3. **Fail-Closed Docker Requirement & `--local-dev` Non-Certifiable Fallback**:
+   - When Docker is unavailable and `--local-dev` is omitted, `pin_and_build` raises `DockerUnavailableError` instructing the user to install Docker Desktop (WSL2 backend).
+   - `--local-dev` runs in an isolated local Python 3.12 venv and marks `SuiteBuildRecord` / SQLite ledger / `evidence/pin_build/suite_record.json` with `mode="local-dev"` and `certifiable=false`. Downstream certification stages (`require_certifiable_suite`) refuse non-Docker builds.
+4. **LF Line Endings for Linux Container Compatibility**:
+   - Added `.gitattributes` enforcing `eol=lf` on `*.sh`, `*.toml`, `*.py`, `*.md`, `Dockerfile`, and `*.yaml`/`*.yml`, and renormalized the repository.
