@@ -24,6 +24,7 @@ from harbor.models.task.task import Task
 
 from triangulate.agents.implementer import SolutionPatch
 from triangulate.config import TriangulateConfig
+from triangulate.repo.runner import safe_rmtree
 from triangulate.schemas import Candidate, Spec, TaskPackage
 
 
@@ -39,8 +40,7 @@ def _pkg_version(name: str, fallback: str) -> str:
 
 
 def _seed_clean_git_repo(source_repo_dir: Path, dest_repo_dir: Path) -> None:
-    if dest_repo_dir.exists():
-        shutil.rmtree(dest_repo_dir)
+    safe_rmtree(dest_repo_dir)
     shutil.copytree(
         source_repo_dir,
         dest_repo_dir,
@@ -99,8 +99,7 @@ def package_harbor_task(
     """Materialize and validate a Harbor 0.25.0 task directory under out/<task_id>/."""
     target_root = (out_dir or config.paths.out_dir).resolve()
     task_dir = target_root / task_id
-    if task_dir.exists():
-        shutil.rmtree(task_dir)
+    safe_rmtree(task_dir)
 
     env_dir = task_dir / "environment"
     sol_dir = task_dir / "solution"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -107,7 +108,8 @@ class RunLedger:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.db_path)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA_SQL)
         self._conn.commit()
@@ -223,7 +225,7 @@ class RunLedger:
 
     def upsert_candidate(self, run_id: str, candidate: Candidate, *, status: str) -> None:
         """Insert or update a candidate row."""
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO candidates (
@@ -247,7 +249,7 @@ class RunLedger:
 
     def record_gate_result(self, run_id: str, result: GateResult) -> int:
         """Insert a gate execution result."""
-        with self._conn:
+        with self._lock, self._conn:
             cursor = self._conn.execute(
                 """
                 INSERT INTO gate_results (
@@ -271,7 +273,7 @@ class RunLedger:
 
     def record_failure_case(self, run_id: str, failure: FailureCase) -> int:
         """Log a rejected candidate as a failure case."""
-        with self._conn:
+        with self._lock, self._conn:
             cursor = self._conn.execute(
                 """
                 INSERT INTO failure_cases (
@@ -291,10 +293,11 @@ class RunLedger:
 
     def list_failure_cases(self, run_id: str) -> list[FailureCase]:
         """List all logged failure cases for a run."""
-        rows = self._conn.execute(
-            "SELECT * FROM failure_cases WHERE run_id = ? ORDER BY id ASC",
-            (run_id,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM failure_cases WHERE run_id = ? ORDER BY id ASC",
+                (run_id,),
+            ).fetchall()
         cases: list[FailureCase] = []
         for row in rows:
             details_raw: Any = json.loads(str(row["details_json"]))
@@ -313,7 +316,7 @@ class RunLedger:
         self, run_id: str, candidate_id: str, certificate: Certificate
     ) -> None:
         """Persist a task Validity Certificate."""
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO certificates (
@@ -333,8 +336,48 @@ class RunLedger:
 
     def list_certificates(self, run_id: str) -> list[Certificate]:
         """List all certificates emitted during a run."""
-        rows = self._conn.execute(
-            "SELECT certificate_json FROM certificates WHERE run_id = ? ORDER BY task_id ASC",
-            (run_id,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT certificate_json FROM certificates WHERE run_id = ? ORDER BY task_id ASC",
+                (run_id,),
+            ).fetchall()
         return [Certificate.model_validate_json(str(row["certificate_json"])) for row in rows]
+
+    def list_candidates(self, run_id: str) -> list[tuple[Candidate, str]]:
+        """List all (Candidate, status) pairs stored for a run."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT candidate_json, status FROM candidates WHERE run_id = ? ORDER BY candidate_id ASC",
+                (run_id,),
+            ).fetchall()
+        return [
+            (Candidate.model_validate_json(str(row["candidate_json"])), str(row["status"]))
+            for row in rows
+        ]
+
+    def get_gate_result(
+        self, run_id: str, candidate_id: str, gate_name: str
+    ) -> GateResult | None:
+        """Fetch latest GateResult for (run_id, candidate_id, gate_name) for resume support."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM gate_results
+                WHERE run_id = ? AND candidate_id = ? AND gate_name = ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (run_id, candidate_id, gate_name),
+            ).fetchone()
+        if row is None:
+            return None
+        details_raw: Any = json.loads(str(row["details_json"]))
+        return GateResult(
+            gate_name=str(row["gate_name"]),
+            candidate_id=str(row["candidate_id"]),
+            status=row["status"],
+            score=float(row["score"]) if row["score"] is not None else None,
+            reason=str(row["reason"]),
+            details=details_raw if isinstance(details_raw, dict) else {},
+            duration_sec=float(row["duration_sec"]),
+            timestamp=row["created_at"],
+        )

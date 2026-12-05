@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -13,8 +12,10 @@ from harbor.models.task.task import Task
 from rich.console import Console
 
 from triangulate import __version__
+from triangulate.agents.scout import ScoutError
 from triangulate.config import ConfigError, LLMProvider, TriangulateConfig, load_config
 from triangulate.ledger import RunLedger
+from triangulate.llm.client import LLMClient, LLMProviderError, ReplayCacheMissError
 from triangulate.logging_utils import (
     bind_run_context,
     clear_run_context,
@@ -22,7 +23,9 @@ from triangulate.logging_utils import (
     get_logger,
 )
 from triangulate.packager import lint_harbor_task
-from triangulate.repo.pin import DockerUnavailableError, PinBuildError, pin_and_build
+from triangulate.pipeline import run_pipeline
+from triangulate.repo.pin import DockerUnavailableError, PinBuildError
+from triangulate.repo.runner import safe_rmtree
 from triangulate.schemas import RunRecord
 
 app = typer.Typer(
@@ -133,6 +136,21 @@ def run(
             help="Fallback to a local venv when Docker is unavailable (marks build non-certifiable).",
         ),
     ] = False,
+    workers: Annotated[
+        int,
+        typer.Option(
+            "--workers",
+            min=1,
+            help="Maximum parallel workers for candidate evaluation and mutation testing.",
+        ),
+    ] = 2,
+    resume_run_id: Annotated[
+        str | None,
+        typer.Option(
+            "--resume-run",
+            help="Resume a previous run_id, skipping stages already persisted in the SQLite ledger.",
+        ),
+    ] = None,
 ) -> None:
     """Run the 8-stage Triangulate coding-task factory."""
     try:
@@ -148,7 +166,7 @@ def run(
         console.print(f"[red]Configuration error:[/red] {exc}")
         raise typer.Exit(code=2) from exc
 
-    run_id = _make_run_id(cfg.repo.name, cfg.generation.seed)
+    run_id = resume_run_id or _make_run_id(cfg.repo.name, cfg.generation.seed)
     run_log_path = cfg.paths.evidence_dir / "runs" / run_id / "pipeline.jsonl"
     configure_logging(log_file=run_log_path)
     bind_run_context(
@@ -161,23 +179,25 @@ def run(
 
     try:
         with RunLedger(cfg.paths.ledger_path) as ledger:
-            ledger.create_run(
-                RunRecord(
-                    run_id=run_id,
-                    repo_name=cfg.repo.name,
-                    base_commit=cfg.repo.commit,
-                    n_tasks=cfg.generation.n_tasks,
-                    seed=cfg.generation.seed,
-                    provider=cfg.llm.provider.value,
-                    status="initialized" if dry_run else "running",
-                ),
-                config_json=cfg.model_dump_json(),
-            )
+            if not (resume_run_id and ledger.get_run(run_id) is not None):
+                ledger.create_run(
+                    RunRecord(
+                        run_id=run_id,
+                        repo_name=cfg.repo.name,
+                        base_commit=cfg.repo.commit,
+                        n_tasks=cfg.generation.n_tasks,
+                        seed=cfg.generation.seed,
+                        provider=cfg.llm.provider.value,
+                        status="initialized" if dry_run else "running",
+                    ),
+                    config_json=cfg.model_dump_json(),
+                )
             logger.info(
                 "run_initialized",
                 n_tasks=cfg.generation.n_tasks,
                 over_generation=cfg.generation.over_generation,
                 dry_run=dry_run,
+                resume=bool(resume_run_id),
             )
 
             console.print(
@@ -198,32 +218,35 @@ def run(
                 )
                 return
 
+            llm = LLMClient(cfg)
             try:
-                build = pin_and_build(cfg, run_id, ledger=ledger, local_dev=local_dev)
-            except DockerUnavailableError as exc:
-                ledger.finish_run(run_id, status="docker_unavailable")
-                console.print(f"[red][1/8] pin+build failed:[/red] {exc}")
-                raise typer.Exit(code=1) from exc
-            except PinBuildError as exc:
-                ledger.finish_run(run_id, status="pin_build_failed")
-                console.print(f"[red][1/8] pin+build failed:[/red] {exc}")
+                summary = run_pipeline(
+                    cfg,
+                    run_id,
+                    ledger,
+                    llm,
+                    local_dev=local_dev,
+                    workers=workers,
+                    resume_run_id=resume_run_id,
+                    emit=lambda line: console.print(line, markup=False),
+                )
+            except (
+                DockerUnavailableError,
+                PinBuildError,
+                ScoutError,
+                ReplayCacheMissError,
+                LLMProviderError,
+                RuntimeError,
+            ) as exc:
+                ledger.finish_run(run_id, status="failed")
+                console.print("[red]Pipeline failed:[/red] ", end="")
+                console.print(str(exc), markup=False)
                 raise typer.Exit(code=1) from exc
 
-            cert_note = (
-                "mode=docker, certifiable=true"
-                if build.certifiable
-                else f"mode={build.mode}, certifiable=false"
-            )
+            ledger.finish_run(run_id, status="completed")
             console.print(
-                f"[green]\\[1/8] pin+build ok[/green], suite green "
-                f"({build.passed} passed, {build.skipped} skipped, "
-                f"{build.xfailed} xfailed in {build.duration_sec:.2f}s) "
-                f"\\[{cert_note}]"
-            )
-            ledger.finish_run(run_id, status="phase1_complete")
-            console.print(
-                "[yellow]Stages [2/8]..[8/8] await Phases 2-9.[/yellow] "
-                f"Evidence written to {cfg.paths.evidence_dir / 'pin_build'}"
+                f"[green]Pipeline complete:[/green] {len(summary.certificates)}/{cfg.generation.n_tasks} "
+                f"tasks certified, {len(summary.failure_cases)} failure case(s) logged."
             )
             return
     finally:
@@ -301,7 +324,7 @@ def clean(
     removed: list[Path] = []
     for target in targets:
         if target.exists():
-            shutil.rmtree(target)
+            safe_rmtree(target)
             removed.append(target)
 
     console.print(

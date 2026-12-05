@@ -39,3 +39,15 @@
    - Coding-repo tasks modify `/app` during `solve.sh` and grade `/app` in `/tests/test.sh` using `verifier.environment_mode = "shared"`. `task.toml` explicitly pins `schema_version = "1.4"`, bakes exact `pytest`/`hypothesis`/`pytest-json-report` versions in `environment/Dockerfile`, and declares `[metadata.harbor.lint] ignore = ["shared-verifier", "root-agent"]`.
 4. **Strict Docker-Only Certification Gate (`gates/harbor_gate.py`, `certificate.py`)**:
    - `run_harbor_gate`, `run_flake_gate`, and `build_certificate` call `require_certifiable_suite(build_record)` and fail closed if `mode != "docker"` or `certifiable != True`.
+
+## 2026-12-05 — Milestone B: Hardening Gates, Diversity, and Pipeline Orchestration
+
+1. **Diff-Scoped AST Mutation (`gates/mutation.py`)**:
+   - Implemented AST mutators targeting ONLY lines modified in the oracle diff (arithmetic, comparison, boolean operators, `If` negation, integer boundary constants, return values), capped via measured suite runtime (~100 mutants).
+   - Threshold failures (`<90%`) trigger `max_test_repair_rounds` Test Writer repairs before failing closed.
+2. **Seeded Hypothesis Twins & Cheater Probe (`gates/twins.py`, `gates/cheater.py`)**:
+   - Twin tests are AST-verified to use `hypothesis` `@given` + deterministic `@seed(...)` from config and must pass oracle while failing `nop`.
+   - Cheater probe runs in an isolated sandbox seeing ONLY visible tests; gate passes iff the cheater fails twin tests.
+3. **Greedy Farthest-First Diversity & Resume (`diversity.py`, `pipeline.py`)**:
+   - Behaviour fingerprints combine axis, changed files, changed symbols, clause count, and title/summary tokens; greedy max-min selection picks `n_tasks` distinct survivors and exports all rejected/pruned candidates to `evidence/failure_cases.json`.
+   - Added thread-safe SQLite ledger locking and `--resume-run` / `--workers` flags on `triangulate run`.

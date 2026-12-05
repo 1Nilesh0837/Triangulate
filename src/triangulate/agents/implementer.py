@@ -14,7 +14,7 @@ from triangulate.llm.cache import LLMMessage
 from triangulate.llm.client import LLMClient
 from triangulate.llm.json_utils import parse_llm_json
 from triangulate.logging_utils import get_logger
-from triangulate.repo.runner import CommandError, RunnerFn, run_command
+from triangulate.repo.runner import CommandError, RunnerFn, run_command, safe_rmtree
 from triangulate.schemas import Spec
 
 logger = get_logger(__name__)
@@ -257,8 +257,7 @@ def apply_patch_to_workdir(
     runner: RunnerFn = run_command,
 ) -> Path:
     """Copy base_repo_dir to workdir and apply patch_diff cleanly without touching base_repo_dir."""
-    if workdir.exists():
-        shutil.rmtree(workdir)
+    safe_rmtree(workdir)
     shutil.copytree(
         base_repo_dir,
         workdir,

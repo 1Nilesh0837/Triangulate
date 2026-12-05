@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -21,7 +20,7 @@ from triangulate.llm.client import LLMClient
 from triangulate.llm.json_utils import parse_llm_json
 from triangulate.logging_utils import get_logger
 from triangulate.repo.pin import parse_pytest_json_report
-from triangulate.repo.runner import RunnerFn, run_command
+from triangulate.repo.runner import RunnerFn, run_command, safe_rmtree
 from triangulate.schemas import (
     AgreementMatrix,
     Candidate,
@@ -206,8 +205,7 @@ def run_triangulation(
     last_matrix: AgreementMatrix | None = None
     for round_num in range(1, max_rounds + 2):
         exec_root = config.paths.workspace_dir / "triangulate_exec" / candidate.candidate_id / f"r{round_num}"
-        if exec_root.exists():
-            shutil.rmtree(exec_root)
+        safe_rmtree(exec_root)
         exec_root.mkdir(parents=True, exist_ok=True)
 
         all_pairs: list[tuple[str, SolutionPatch]] = [

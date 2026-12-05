@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import shutil
+import stat
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -138,6 +141,21 @@ def docker_available(runner: RunnerFn = run_command) -> tuple[bool, str]:
         return True, result.stdout.strip()
     reason = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
     return False, reason
+
+
+def safe_rmtree(path: Path) -> None:
+    """Remove a directory tree even when Windows marks .git/objects files read-only."""
+    if not path.exists():
+        return
+
+    def _on_exc(func: Callable[[str], Any], target_path: str, exc: BaseException) -> None:
+        if isinstance(exc, PermissionError):
+            os.chmod(target_path, stat.S_IWRITE)
+            func(target_path)
+            return
+        raise exc
+
+    shutil.rmtree(path, onexc=_on_exc)
 
 
 def docker_mount_arg(host_path: Path, container_path: str, *, read_only: bool = False) -> str:

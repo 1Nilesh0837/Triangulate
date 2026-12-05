@@ -22,6 +22,7 @@ from triangulate.repo.runner import (
     docker_available,
     docker_mount_arg,
     run_command,
+    safe_rmtree,
 )
 from triangulate.schemas import SuiteBuildRecord
 
@@ -193,8 +194,7 @@ def _checkout_pinned_repo(
     repo_dir.parent.mkdir(parents=True, exist_ok=True)
 
     if not (repo_dir / ".git").is_dir():
-        if repo_dir.exists():
-            shutil.rmtree(repo_dir)
+        safe_rmtree(repo_dir)
         _git_with_ssl_retry(
             ["clone", config.repo.url, str(repo_dir)],
             cwd=None,
@@ -284,8 +284,7 @@ def _run_in_docker(
         log_chunks.append(f"[docker] Reusing existing image {image_tag} ({image_id})\n")
     else:
         build_ctx = config.paths.workspace_dir / "docker_contexts" / f"{config.repo.name}-{short_sha}"
-        if build_ctx.exists():
-            shutil.rmtree(build_ctx)
+        safe_rmtree(build_ctx)
         shutil.copytree(repo_dir, build_ctx, ignore=shutil.ignore_patterns(".git"))
         has_req = (build_ctx / "requirements" / "tests.txt").is_file()
         dockerfile_path = build_ctx / "Dockerfile.pin"

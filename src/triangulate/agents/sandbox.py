@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from triangulate.repo.runner import safe_rmtree
 from triangulate.schemas import Spec
 
 
@@ -65,8 +66,7 @@ class RoleSandbox:
 
 
 def _copy_clean_repo(source_repo_dir: Path, dest_repo_dir: Path) -> None:
-    if dest_repo_dir.exists():
-        shutil.rmtree(dest_repo_dir)
+    safe_rmtree(dest_repo_dir)
     # Copy working tree at pinned base_commit WITHOUT .git so upstream refs/tags never leak,
     # then initialize an isolated single-commit git repo for clean `git diff` tracking.
     shutil.copytree(
@@ -87,8 +87,7 @@ def create_role_sandbox(
 ) -> RoleSandbox:
     """Create an isolated per-role sandbox containing ONLY artifacts permitted for that role."""
     role_root = (sandbox_base / candidate_id / role).resolve()
-    if role_root.exists():
-        shutil.rmtree(role_root)
+    safe_rmtree(role_root)
     role_root.mkdir(parents=True, exist_ok=True)
 
     repo_copy = role_root / "repo"
