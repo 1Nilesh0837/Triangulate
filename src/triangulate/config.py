@@ -229,6 +229,49 @@ def _find_default_config() -> Path:
     )
 
 
+def _find_dotenv_file(dotenv_path: Path | None = None) -> Path | None:
+    if dotenv_path is not None:
+        return dotenv_path if dotenv_path.is_file() else None
+    cwd_candidate = Path.cwd() / ".env"
+    if cwd_candidate.is_file():
+        return cwd_candidate
+    repo_root_candidate = Path(__file__).resolve().parents[2] / ".env"
+    if repo_root_candidate.is_file():
+        return repo_root_candidate
+    return None
+
+
+def _parse_dotenv_file(path: Path) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        parsed[key] = val
+    return parsed
+
+
+def load_runtime_env(dotenv_path: Path | None = None) -> dict[str, str]:
+    """Load process environment overlaid onto workspace `.env` (os.environ takes precedence)."""
+    resolved_dotenv = _find_dotenv_file(dotenv_path)
+    merged: dict[str, str] = {}
+    if resolved_dotenv is not None:
+        merged.update(_parse_dotenv_file(resolved_dotenv))
+    merged.update(os.environ)
+    return merged
+
+
 def _apply_env_overrides(raw: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
     llm_raw = raw.setdefault("llm", {})
     if provider := env.get("TRIANGULATE_LLM_PROVIDER"):
@@ -275,7 +318,7 @@ def load_config(
     if not isinstance(parsed, dict):
         raise ConfigError(f"Config file {resolved_path} must contain a top-level mapping.")
 
-    active_env = os.environ if env is None else env
+    active_env = load_runtime_env() if env is None else env
     merged = _apply_env_overrides(parsed, active_env)
     if overrides:
         merged = _deep_merge(merged, overrides)

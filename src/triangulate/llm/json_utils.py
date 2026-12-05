@@ -6,12 +6,13 @@ import json
 import re
 from typing import Any
 
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _FENCED_BLOCK_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
 
 
 def parse_llm_json(raw_text: str) -> Any:
     """Parse JSON from raw or markdown-fenced LLM output, raising ValueError on failure."""
-    stripped = raw_text.strip()
+    stripped = _THINK_BLOCK_RE.sub("", raw_text).strip()
     if not stripped:
         raise ValueError("LLM returned empty response when JSON was expected.")
 

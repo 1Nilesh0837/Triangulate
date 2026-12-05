@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import os
+import contextlib
+import time
 from collections.abc import Mapping
 from typing import Any
 
 import httpx
 
-from triangulate.config import LLMProvider, RoleModelConfig, TriangulateConfig
+from triangulate.config import LLMProvider, RoleModelConfig, TriangulateConfig, load_runtime_env
 from triangulate.llm.cache import (
     DiskLLMCache,
     LLMMessage,
@@ -46,7 +47,7 @@ class LLMClient:
         self.config = config
         self.cache = cache if cache is not None else DiskLLMCache(config.llm.cache_dir)
         self._transport = transport
-        self._env = os.environ if env is None else env
+        self._env = load_runtime_env() if env is None else env
 
     @property
     def provider(self) -> LLMProvider:
@@ -123,6 +124,44 @@ class LLMClient:
             transport=self._transport,
         )
 
+    def _post_with_retries(
+        self,
+        url: str,
+        *,
+        body: dict[str, Any],
+        headers: dict[str, str],
+    ) -> httpx.Response:
+        attempts = max(1, self.config.llm.max_retries + 1)
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                with self._build_http_client() as client:
+                    resp = client.post(url, json=body, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt + 1 >= attempts:
+                    raise LLMProviderError(f"LLM HTTP request failed: {exc}") from exc
+                time.sleep(min(2.0**attempt * 1.5, 20.0))
+                continue
+
+            if resp.status_code in {429, 500, 502, 503, 504} and attempt + 1 < attempts:
+                retry_after = resp.headers.get("retry-after", "").strip()
+                delay = min(2.0**attempt * 2.0, 30.0)
+                if retry_after:
+                    with contextlib.suppress(ValueError):
+                        delay = min(max(float(retry_after), 0.5), 60.0)
+                logger.warning(
+                    "llm_http_retry",
+                    status_code=resp.status_code,
+                    attempt=attempt + 1,
+                    delay_sec=delay,
+                )
+                time.sleep(delay)
+                continue
+            return resp
+
+        raise LLMProviderError(f"LLM HTTP request exhausted retries: {last_exc}")
+
     def _call_anthropic(self, request: LLMRequest, prompt_hash: str) -> LLMResponse:
         api_key = self._env.get("ANTHROPIC_API_KEY", "").strip()
         if not api_key:
@@ -154,8 +193,7 @@ class LLMClient:
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         }
-        with self._build_http_client() as client:
-            resp = client.post(url, json=body, headers=headers)
+        resp = self._post_with_retries(url, body=body, headers=headers)
         if resp.status_code >= 400:
             raise LLMProviderError(
                 f"Anthropic API error ({resp.status_code}): {resp.text[:500]}"
@@ -209,8 +247,7 @@ class LLMClient:
             headers["authorization"] = f"Bearer {api_key}"
 
         url = f"{base_url}/chat/completions"
-        with self._build_http_client() as client:
-            resp = client.post(url, json=body, headers=headers)
+        resp = self._post_with_retries(url, body=body, headers=headers)
         if resp.status_code >= 400:
             raise LLMProviderError(
                 f"OpenAI-compatible API error ({resp.status_code}): {resp.text[:500]}"
